@@ -1,9 +1,12 @@
 package icu.funkye.clever;
 
 import java.util.Objects;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Owns startup resources and closes all acquired resources in dependency order. */
 final class ApplicationLifecycle implements AutoCloseable {
+    private final ReentrantLock lock = new ReentrantLock();
+
     enum Resource {
         // Stop request admission and let admitted handlers finish before closing their dependencies.
         SERVER,
@@ -55,42 +58,52 @@ final class ApplicationLifecycle implements AutoCloseable {
     private final AutoCloseable[] resources = new AutoCloseable[Resource.values().length];
     private boolean closed;
 
-    synchronized <T extends AutoCloseable> T own(Resource slot, T resource) throws Exception {
-        Objects.requireNonNull(slot, "slot");
-        Objects.requireNonNull(resource, "resource");
-        if (closed || resources[slot.ordinal()] != null) {
-            IllegalStateException rejection = new IllegalStateException(
-                    closed ? "application is closing" : "resource already registered: " + slot);
-            try {
-                resource.close();
-            } catch (Throwable failure) {
-                icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                        "core/src/main/java/icu/funkye/clever/ApplicationLifecycle.java:42", failure);
-                rejection.addSuppressed(failure);
+    <T extends AutoCloseable> T own(Resource slot, T resource) throws Exception {
+        lock.lock();
+        try {
+            Objects.requireNonNull(slot, "slot");
+            Objects.requireNonNull(resource, "resource");
+            if (closed || resources[slot.ordinal()] != null) {
+                IllegalStateException rejection = new IllegalStateException(
+                        closed ? "application is closing" : "resource already registered: " + slot);
+                try {
+                    resource.close();
+                } catch (Throwable failure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/ApplicationLifecycle.java:42", failure);
+                    rejection.addSuppressed(failure);
+                }
+                throw rejection;
             }
-            throw rejection;
+            resources[slot.ordinal()] = resource;
+            return resource;
+        } finally {
+            lock.unlock();
         }
-        resources[slot.ordinal()] = resource;
-        return resource;
     }
 
     @Override
-    public synchronized void close() throws Exception {
-        if (closed) return;
-        closed = true;
-        Throwable failure = null;
-        for (AutoCloseable resource : resources) {
-            if (resource == null) continue;
-            try {
-                resource.close();
-            } catch (Throwable error) {
-                icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                        "core/src/main/java/icu/funkye/clever/ApplicationLifecycle.java:62", error);
-                if (failure == null) failure = error;
-                else if (failure != error) failure.addSuppressed(error);
+    public void close() throws Exception {
+        lock.lock();
+        try {
+            if (closed) return;
+            closed = true;
+            Throwable failure = null;
+            for (AutoCloseable resource : resources) {
+                if (resource == null) continue;
+                try {
+                    resource.close();
+                } catch (Throwable error) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "core/src/main/java/icu/funkye/clever/ApplicationLifecycle.java:62", error);
+                    if (failure == null) failure = error;
+                    else if (failure != error) failure.addSuppressed(error);
+                }
             }
+            if (failure instanceof Exception exception) throw exception;
+            if (failure instanceof Error error) throw error;
+        } finally {
+            lock.unlock();
         }
-        if (failure instanceof Exception exception) throw exception;
-        if (failure instanceof Error error) throw error;
     }
 }

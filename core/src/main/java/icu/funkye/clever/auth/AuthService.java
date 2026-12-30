@@ -2,9 +2,11 @@ package icu.funkye.clever.auth;
 
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.persistence.StableKeyHash;
+import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.servers.ServerStore;
+import icu.funkye.clever.snapshot.ProductionSnapshotSettings.Delegation;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -112,6 +114,16 @@ public final class AuthService {
     public McpAuthentication authenticateMcpSnapshot(
             GatewayRequest request, DataPlaneAuthenticationSnapshot snapshot, VerifiedLocalToken verified)
             throws AuthenticationException {
+        return authenticateMcpSnapshot(request, snapshot, verified, Delegation.DATABASE);
+    }
+
+    /** Only verified MCP routes may resolve delegation entirely from their bounded generation. */
+    public McpAuthentication authenticateMcpSnapshot(
+            GatewayRequest request,
+            DataPlaneAuthenticationSnapshot snapshot,
+            VerifiedLocalToken verified,
+            Delegation delegation)
+            throws AuthenticationException {
         java.util.Objects.requireNonNull(snapshot, "snapshot");
         String authorization = request.header("authorization");
         String workloadAuthorization = request.header(WORKLOAD_AUTHORIZATION_HEADER);
@@ -123,7 +135,7 @@ public final class AuthService {
             return new McpAuthentication(Principal.anonymous(), null);
         }
         String raw = requireBearer(authorization);
-        McpAuthentication authentication = authenticateSnapshotPrimary(raw, snapshot, verified);
+        McpAuthentication authentication = authenticateSnapshotPrimary(raw, snapshot, verified, delegation);
         Principal primary = authentication.principal();
         if (workloadAuthorization == null || workloadAuthorization.isBlank()) return authentication;
         if (primary.workloadIdentity() != null) {
@@ -140,7 +152,7 @@ public final class AuthService {
     }
 
     private McpAuthentication authenticateSnapshotPrimary(
-            String raw, DataPlaneAuthenticationSnapshot snapshot, VerifiedLocalToken verified)
+            String raw, DataPlaneAuthenticationSnapshot snapshot, VerifiedLocalToken verified, Delegation delegation)
             throws AuthenticationException {
         if (bootstrapToken.isPresent() && constantTime(raw, bootstrapToken.orElseThrow())) {
             return new McpAuthentication(Principal.bootstrap(), null);
@@ -175,9 +187,13 @@ public final class AuthService {
         long now = Instant.now().getEpochSecond();
         jwt.requireCurrentLifetime(verified.claims, now);
         Principal principal = snapshot.authenticate(verified.claims, now, bootstrapToken.isPresent());
-        if ("api".equals(verified.claims.tokenUse()) && !"bootstrap".equals(verified.claims.subject())) {
+        // Snapshot authentication validates the token, owner, membership and grants on every check.
+        // Only the live mode additionally compares them against the current primary.
+        if (delegation != Delegation.MEMORY
+                && "api".equals(verified.claims.tokenUse())
+                && !"bootstrap".equals(verified.claims.subject())) {
             ApiTokenRecord fromSnapshot = snapshot.apiToken(verified.claims, now, bootstrapToken.isPresent());
-            requireSameApiToken(fromSnapshot, requireActiveApiToken(verified.claims));
+            ApiTokenValidation.requireSameApiToken(fromSnapshot, requireActiveApiToken(verified.claims));
         }
         return new McpAuthentication(principal, verified);
     }
@@ -341,13 +357,32 @@ public final class AuthService {
             long now = Instant.now().getEpochSecond();
             jwt.requireCurrentLifetime(claims, now);
             ApiTokenRecord fromSnapshot = snapshots.get().apiToken(claims, now, bootstrapToken.isPresent());
-            if (!"bootstrap".equals(fromSnapshot.subject())) {
-                requireSameApiToken(fromSnapshot, requireActiveApiToken(claims));
+            if (LlmOidcCallers.requiresLiveDelegation(snapshots, fromSnapshot)) {
+                ApiTokenValidation.requireSameApiToken(fromSnapshot, requireCurrentSnapshotCaller(claims));
             }
             return fromSnapshot;
         });
         caller.current();
         return caller;
+    }
+
+    private ApiTokenRecord requireCurrentSnapshotCaller(LocalJwtService.TokenClaims claims)
+            throws AuthenticationException {
+        if (claims.teams() == null
+                || claims.teams().size() != 1
+                || !(tokenStore instanceof JdbcApiTokenStore jdbc)
+                || !jdbc.sharesDataSource(identities)) {
+            return requireActiveApiToken(claims);
+        }
+        try {
+            return jdbc.requireSingleTeamDelegation(claims);
+        } catch (AuthenticationException e) {
+            throw e;
+        } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthService.java:requireCurrentSnapshotCaller", e);
+            throw new AuthenticationStoreUnavailableException("API token catalog unavailable");
+        }
     }
 
     static String requireSingleApiCallerBearer(GatewayRequest request) throws AuthenticationException {
@@ -393,11 +428,8 @@ public final class AuthService {
                 record = snapshots
                         .get()
                         .inferenceCaller(callerId, teamId, Instant.now().getEpochSecond(), bootstrapToken.isPresent());
-                if (!"bootstrap".equals(record.subject())) {
-                    ApiTokenRecord current = findApiToken(callerId);
-                    ApiTokenValidation.requireActive(current, Instant.now().getEpochSecond());
-                    requireCurrentApiTokenDelegation(current);
-                    requireSameApiToken(record, current);
+                if (LlmOidcCallers.requiresLiveDelegation(snapshots, record)) {
+                    requireCurrentMappedCaller(callerId, teamId, record);
                 }
             }
             if (oidcExpiresAt <= Instant.now().getEpochSecond()) {
@@ -405,6 +437,26 @@ public final class AuthService {
             }
             return record;
         });
+    }
+
+    private void requireCurrentMappedCaller(String callerId, String teamId, ApiTokenRecord record)
+            throws AuthenticationException {
+        if (tokenStore instanceof JdbcApiTokenStore jdbc && jdbc.sharesDataSource(identities)) {
+            try {
+                jdbc.requireMappedDelegation(callerId, teamId, record);
+            } catch (AuthenticationException e) {
+                throw e;
+            } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/AuthService.java:oidcBoundLlmCaller", e);
+                throw new AuthenticationStoreUnavailableException("API token catalog unavailable");
+            }
+        } else {
+            ApiTokenRecord current = findApiToken(callerId);
+            ApiTokenValidation.requireActive(current, Instant.now().getEpochSecond());
+            requireCurrentApiTokenDelegation(current);
+            ApiTokenValidation.requireSameApiToken(record, current);
+        }
     }
 
     @FunctionalInterface
@@ -466,13 +518,6 @@ public final class AuthService {
         ApiTokenValidation.requireMatchingActive(record, claims, now);
         requireCurrentApiTokenDelegation(record);
         return record;
-    }
-
-    private static void requireSameApiToken(ApiTokenRecord snapshot, ApiTokenRecord current)
-            throws AuthenticationException {
-        if (!snapshot.equals(current)) {
-            throw new AuthenticationException("API token changed since the authorization snapshot");
-        }
     }
 
     private ApiTokenRecord findApiToken(String callerId) throws AuthenticationException {

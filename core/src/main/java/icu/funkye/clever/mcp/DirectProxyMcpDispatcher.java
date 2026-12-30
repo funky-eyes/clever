@@ -552,7 +552,7 @@ public final class DirectProxyMcpDispatcher {
             if (snapshotAccess == null || (!listOnly && (tasks != null || mrtr != null))) {
                 throw new McpServiceException(-32003, "Direct-proxy snapshot is unavailable");
             }
-            var current = snapshotAccess.current(request);
+            var current = snapshotAccess.current(request, view);
             if (view.snapshot() != current.snapshot()
                     || !view.principal().equals(current.principal())
                     || !view.principal().equals(request.principal())) {
@@ -586,7 +586,7 @@ public final class DirectProxyMcpDispatcher {
 
     private void check(Target target, GatewayRequest request, String permission) throws Exception {
         if (target.view() != null) {
-            var current = snapshotAccess.current(request);
+            var current = snapshotAccess.current(request, target.view());
             if (target.view().snapshot() != current.snapshot()
                     || !target.view().principal().equals(current.principal())
                     || !target.view().principal().equals(request.principal())
@@ -619,7 +619,7 @@ public final class DirectProxyMcpDispatcher {
         return new McpUpstreamClient.GovernanceFastPath(
                 target.view().snapshot().governancePolicy(),
                 () -> {
-                    var current = snapshotAccess.current(request);
+                    var current = snapshotAccess.current(request, target.view());
                     if (target.view().snapshot() != current.snapshot()
                             || !target.view().principal().equals(current.principal())) {
                         throw new McpServiceException(-32003, "Direct-proxy authorization changed during invocation");

@@ -4,7 +4,9 @@ import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.config.RuntimeSettings;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmUsageAttribution;
+import icu.funkye.clever.persistence.jdbc.JdbcAuthenticationSnapshotLoader;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.snapshot.BoundedSnapshot;
 import icu.funkye.clever.upstream.ApacheHttpRuntime;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
@@ -20,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
+import java.util.function.Supplier;
 
 /** Operator-managed subject bindings and claim mappings for LLM data-plane callers. */
 public final class LlmOidcCallers {
@@ -143,6 +146,29 @@ public final class LlmOidcCallers {
                 throw new IllegalArgumentException("OIDC cost tag scope does not match the selected caller");
             return values;
         }
+    }
+
+    /** LLM memory mode. Every use still reads the latest bounded authentication generation. */
+    public VerifiedCaller verifyForMemoryUsage(
+            GatewayRequest request, AuthService auth, Supplier<DataPlaneAuthenticationSnapshot> snapshots)
+            throws AuthenticationException {
+        return verifyForUsage(request, auth, new LlmMemorySnapshots(snapshots));
+    }
+
+    // Only the full JDBC snapshot validates the token, owner, membership and role grants together.
+    private record LlmMemorySnapshots(Supplier<DataPlaneAuthenticationSnapshot> source)
+            implements Supplier<DataPlaneAuthenticationSnapshot> {
+        @Override
+        public DataPlaneAuthenticationSnapshot get() {
+            if (source == null || !(source.get() instanceof JdbcAuthenticationSnapshotLoader.Snapshot snapshot)) {
+                throw new BoundedSnapshot.SnapshotUnavailableException();
+            }
+            return snapshot;
+        }
+    }
+
+    static boolean requiresLiveDelegation(Supplier<DataPlaneAuthenticationSnapshot> snapshots, ApiTokenRecord token) {
+        return !"bootstrap".equals(token.subject()) && !(snapshots instanceof LlmMemorySnapshots);
     }
 
     public VerifiedCaller verifyForUsage(

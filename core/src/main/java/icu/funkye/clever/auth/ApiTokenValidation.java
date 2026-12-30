@@ -20,6 +20,13 @@ public final class ApiTokenValidation {
         }
     }
 
+    public static void requireSameApiToken(ApiTokenRecord snapshot, ApiTokenRecord current)
+            throws AuthenticationException {
+        if (!snapshot.equals(current)) {
+            throw new AuthenticationException("API token changed since the authorization snapshot");
+        }
+    }
+
     public static void requireActive(ApiTokenRecord record, long now) throws AuthenticationException {
         if (record.revoked() || record.expiresAt() <= now)
             throw new AuthenticationException("API token revoked or expired");

@@ -31,7 +31,12 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
     private final LlmAccountingStrategy accounting;
     private final LlmLocalBudgetAdmission ordering;
     private final boolean bestEffort;
+    private final boolean snapshotDelegation;
     private final LongSupplier quotaClock;
+
+    boolean usesSnapshotDelegation() {
+        return snapshotDelegation;
+    }
 
     LlmUsageObjectEvents objectEvents() {
         return durable.objectEvents();
@@ -73,12 +78,14 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
         // Validate budget settings at startup even when only local delivery needs the watchdog.
         var health = LlmBillingHealth.configured(settings);
         var estimates = LlmEstimatedQuota.from(settings);
-        if ("database".equals(settings.get("CLEVER_LLM_ACCOUNTING_MODE")))
+        if ("database".equals(RuntimeSettings.llmAccountingMode(settings)))
             return database(durable, queue, metrics, estimates);
         var local = new LlmLocalAccounting(durable, queue, prices, null, health, estimates);
         var journal = LlmUsageJournal.open(
                 settings, config.databaseDialect() + "\0" + config.databaseUrl(), local::replay, health, metrics);
-        return new LlmAsyncUsageStore(durable, queue, local, journal);
+        // Both the default and explicit memory mode require a verified snapshot for delegation.
+        return new LlmAsyncUsageStore(
+                durable, queue, local, journal, local.publisher(), TRACKING_CAPACITY, System::currentTimeMillis, true);
     }
 
     static LlmAsyncUsageStore database(JdbcLlmUsageStore durable, LlmUsageWriteQueue queue, LlmPriceSnapshot prices) {
@@ -140,6 +147,19 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
             LlmUsageEventPublisher publisher,
             int capacity,
             LongSupplier quotaClock) {
+        this(durable, queue, accounting, journal, publisher, capacity, quotaClock, false);
+    }
+
+    private LlmAsyncUsageStore(
+            JdbcLlmUsageStore durable,
+            LlmUsageWriteQueue queue,
+            LlmAccountingStrategy accounting,
+            LlmUsageJournal journal,
+            LlmUsageEventPublisher publisher,
+            int capacity,
+            LongSupplier quotaClock,
+            boolean snapshotDelegation) {
+        this.snapshotDelegation = snapshotDelegation;
         this.quotaClock = quotaClock;
         this.inFlight = new Semaphore(capacity);
         this.finishing = new Semaphore(capacity);

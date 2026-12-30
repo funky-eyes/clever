@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
@@ -19,6 +20,8 @@ import static icu.funkye.clever.llm.OpenAiChatJson.textEquals;
 
 /** Process-local cosine index. Replays always resolve through the exact cache and its guards. */
 public final class LlmSemanticChatCache {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private static final double MIN_THRESHOLD = 0.95;
     private static final int MAX_TEXT_LENGTH = 1024;
     static final int MAX_DIMENSIONS = 3072;
@@ -296,61 +299,76 @@ public final class LlmSemanticChatCache {
 
     record Match(LlmExactChatCache.Key key, double similarity) {}
 
-    synchronized Match find(Query query, Vector vector, double threshold) {
-        if (query == null || vector == null || !validThreshold(threshold)) return null;
-        LlmExactChatCache.Key best = null;
-        double bestScore = threshold;
-        long now = ticker.getAsLong();
-        var saved = entries.entrySet().iterator();
-        while (saved.hasNext()) {
-            var candidate = saved.next();
-            var entry = candidate.getValue();
-            if (entry.expired(now) || incompatible(entry, query, vector)) {
-                saved.remove();
-            } else if (entry.namespace().equals(query.namespace())) {
-                double score = entry.vector().similarity(vector);
-                // Iteration is least to most recently used, so a tie selects the more recent candidate.
-                if (score >= bestScore) {
-                    best = candidate.getKey();
-                    bestScore = score;
+    Match find(Query query, Vector vector, double threshold) {
+        lock.lock();
+        try {
+            if (query == null || vector == null || !validThreshold(threshold)) return null;
+            LlmExactChatCache.Key best = null;
+            double bestScore = threshold;
+            long now = ticker.getAsLong();
+            var saved = entries.entrySet().iterator();
+            while (saved.hasNext()) {
+                var candidate = saved.next();
+                var entry = candidate.getValue();
+                if (entry.expired(now) || incompatible(entry, query, vector)) {
+                    saved.remove();
+                } else if (entry.namespace().equals(query.namespace())) {
+                    double score = entry.vector().similarity(vector);
+                    // Iteration is least to most recently used, so a tie selects the more recent candidate.
+                    if (score >= bestScore) {
+                        best = candidate.getKey();
+                        bestScore = score;
+                    }
                 }
             }
+            if (best == null) return null;
+            entries.get(best);
+            return new Match(best, bestScore);
+        } finally {
+            lock.unlock();
         }
-        if (best == null) return null;
-        entries.get(best);
-        return new Match(best, bestScore);
     }
 
     void put(Query query, Vector vector, LlmExactChatCache.Key key, int ttlSeconds) {
         put(query, vector, key, ttlSeconds, ticker.getAsLong());
     }
 
-    synchronized void put(Query query, Vector vector, LlmExactChatCache.Key key, int ttlSeconds, long now) {
-        if (query == null
-                || vector == null
-                || key == null
-                || ttlSeconds < 1
-                || ttlSeconds > LlmExactChatCache.MAX_TTL_SECONDS) return;
-        entries.put(key, new Entry(query.namespace(), vector, now + TimeUnit.SECONDS.toNanos(ttlSeconds)));
-        LlmExactChatCache.Key oldest = null;
-        int count = 0;
-        var saved = entries.entrySet().iterator();
-        while (saved.hasNext()) {
-            var candidate = saved.next();
-            var entry = candidate.getValue();
-            if (entry.expired(now) || incompatible(entry, query, vector)) {
-                saved.remove();
-            } else if (entry.namespace().equals(query.namespace())) {
-                if (oldest == null) oldest = candidate.getKey();
-                count++;
+    void put(Query query, Vector vector, LlmExactChatCache.Key key, int ttlSeconds, long now) {
+        lock.lock();
+        try {
+            if (query == null
+                    || vector == null
+                    || key == null
+                    || ttlSeconds < 1
+                    || ttlSeconds > LlmExactChatCache.MAX_TTL_SECONDS) return;
+            entries.put(key, new Entry(query.namespace(), vector, now + TimeUnit.SECONDS.toNanos(ttlSeconds)));
+            LlmExactChatCache.Key oldest = null;
+            int count = 0;
+            var saved = entries.entrySet().iterator();
+            while (saved.hasNext()) {
+                var candidate = saved.next();
+                var entry = candidate.getValue();
+                if (entry.expired(now) || incompatible(entry, query, vector)) {
+                    saved.remove();
+                } else if (entry.namespace().equals(query.namespace())) {
+                    if (oldest == null) oldest = candidate.getKey();
+                    count++;
+                }
             }
+            if (count > MAX_ENTRIES_PER_NAMESPACE) entries.remove(oldest);
+            if (entries.size() > MAX_ENTRIES) entries.pollFirstEntry();
+        } finally {
+            lock.unlock();
         }
-        if (count > MAX_ENTRIES_PER_NAMESPACE) entries.remove(oldest);
-        if (entries.size() > MAX_ENTRIES) entries.pollFirstEntry();
     }
 
-    synchronized void remove(LlmExactChatCache.Key key) {
-        entries.remove(key);
+    void remove(LlmExactChatCache.Key key) {
+        lock.lock();
+        try {
+            entries.remove(key);
+        } finally {
+            lock.unlock();
+        }
     }
 
     private static boolean incompatible(Entry entry, Query query, Vector vector) {

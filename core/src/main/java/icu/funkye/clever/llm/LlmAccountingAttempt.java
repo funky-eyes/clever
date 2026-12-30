@@ -4,9 +4,12 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot;
 
 import java.util.List;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** One owner per attempt key. Never retain admission snapshots for the lifetime of a stream. */
 final class LlmAccountingAttempt {
+    private final ReentrantLock lock = new ReentrantLock();
+
     final LlmUsageStore.Key key;
     final String credential;
     final LlmRegistry.Model model;
@@ -80,10 +83,15 @@ final class LlmAccountingAttempt {
         return phase == Phase.UNTRACKED;
     }
 
-    synchronized boolean evict() {
-        if (!active()) return false;
-        untracked();
-        return true;
+    boolean evict() {
+        lock.lock();
+        try {
+            if (!active()) return false;
+            untracked();
+            return true;
+        } finally {
+            lock.unlock();
+        }
     }
 
     boolean active() {
@@ -91,10 +99,15 @@ final class LlmAccountingAttempt {
     }
 
     // Synchronize only the claim, never database, journal or publisher calls.
-    synchronized boolean claimCompletion() {
-        if (!active()) return false;
-        phase = Phase.FINISHING;
-        return true;
+    boolean claimCompletion() {
+        lock.lock();
+        try {
+            if (!active()) return false;
+            phase = Phase.FINISHING;
+            return true;
+        } finally {
+            lock.unlock();
+        }
     }
 
     LlmLocalRoutingSignals.Pending observation() {

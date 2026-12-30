@@ -62,6 +62,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import static icu.funkye.clever.mcp.McpToolListing.descriptorBase;
+import static icu.funkye.clever.mcp.McpToolListing.putOrRemoveText;
+import static icu.funkye.clever.mcp.McpToolListing.setExtensionMetadata;
+import static icu.funkye.clever.mcp.McpToolListing.setOrRemove;
+
 /** Aggregates federated and locally-authored entities into one stateless MCP data plane. */
 public final class RegistryMcpGatewayService implements McpGatewayService, AppBridgeScopedMcpService {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(RegistryMcpGatewayService.class);
@@ -596,20 +601,15 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         var catalog = view.snapshot().catalog();
         var discovery = catalog.discovery();
         ServerRecord server = snapshotServer(view, principal);
-        Map<String, GatewayRecord> gateways = new java.util.LinkedHashMap<>();
-        for (GatewayRecord gateway : catalog.listGateways()) {
-            if (gateway.enabled() && gateway.mode() == GatewayMode.CATALOG) gateways.put(gateway.id(), gateway);
-        }
         ArrayNode result = JSON.createArrayNode();
-        for (ToolRecord tool : catalog.listTools(false)) {
-            if (!gatewayAllows(gateways, tool.gatewayId(), principal, "tools.read")) continue;
+        for (var tool : catalog.listedTools()) {
             if (server != null && !server.toolIds().contains(tool.id())) continue;
-            if (!PermissionPolicy.can(principal, "tools.read", tool.visibility(), tool.teamId(), tool.ownerId()))
-                continue;
-            ObjectNode node = toolJson(tool);
+            if (!tool.readableBy(principal)) continue;
+            ObjectNode node = tool.descriptor();
             if (modelVisible(node.path("extensionMetadata")) && McpHeaderCodec.validToolDefinition(node))
                 result.add(node);
         }
+        int ownedDescriptors = result.size();
         if (localCatalog != null) {
             for (var tool : discovery.localTools()) {
                 if (server != null && !server.toolIds().contains(tool.id())) continue;
@@ -652,13 +652,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         }
         // The list may be expensive to construct. Never return an expired or
         // superseded catalog/identity snapshot after a refresh or revocation.
-        McpSnapshotAccess.View current = snapshotAccess.current(request);
-        if (view.snapshot() != current.snapshot() || !principal.equals(current.principal())) {
-            throw new McpServiceException(-32003, "Caller snapshot changed during request");
-        }
-        requirePermission(current.principal(), "tools.read");
-        snapshotServer(current, current.principal());
-        return withoutAmbiguous(result, "name");
+        checkSnapshotListCompletion(request, view, "tools.read");
+        return withoutAmbiguous(result, "name", ownedDescriptors);
     }
 
     private ServerRecord snapshotServer(McpSnapshotAccess.View view, Principal principal) throws McpServiceException {
@@ -861,7 +856,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     private void checkSnapshotListCompletion(GatewayRequest request, McpSnapshotAccess.View view, String permission)
             throws Exception {
-        McpSnapshotAccess.View current = snapshotAccess.current(request);
+        McpSnapshotAccess.View current = snapshotAccess.current(request, view);
         if (view.snapshot() != current.snapshot() || !view.principal().equals(current.principal())) {
             throw new McpServiceException(-32003, "Caller snapshot changed during request");
         }
@@ -2570,16 +2565,22 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     static ArrayNode withoutAmbiguous(ArrayNode candidates, String key) {
+        return withoutAmbiguous(candidates, key, 0);
+    }
+
+    /** The first ownedDescriptors nodes were detached for this request before filtering. */
+    private static ArrayNode withoutAmbiguous(ArrayNode candidates, String key, int ownedDescriptors) {
         java.util.HashMap<String, Integer> counts = new java.util.HashMap<>();
         for (JsonNode candidate : candidates) {
             JsonNode value = candidate == null ? null : candidate.get(key);
             if (value != null && value.isTextual()) counts.merge(value.asText(), 1, Integer::sum);
         }
         ArrayNode result = JSON.createArrayNode();
-        for (JsonNode candidate : candidates) {
+        for (int i = 0; i < candidates.size(); i++) {
+            JsonNode candidate = candidates.get(i);
             JsonNode value = candidate == null ? null : candidate.get(key);
             if (value != null && value.isTextual() && counts.getOrDefault(value.asText(), 0) == 1) {
-                result.add(candidate.deepCopy());
+                result.add(i < ownedDescriptors ? candidate : candidate.deepCopy());
             }
         }
         return result;
@@ -2698,15 +2699,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private static ObjectNode toolJson(ToolRecord tool) {
-        ObjectNode node = descriptorBase(tool.descriptor());
-        node.put("name", tool.name());
-        putOrRemoveText(node, "description", tool.description());
-        node.set("inputSchema", tool.inputSchema().deepCopy());
-        setOrRemove(node, "outputSchema", tool.outputSchema());
-        setOrRemove(node, "annotations", tool.annotations());
-        setOrRemove(node, "_meta", tool.meta());
-        setExtensionMetadata(node, node.get("extensionMetadata"), tool.meta());
-        return node;
+        return McpToolListing.render(tool);
     }
 
     private static ObjectNode grpcToolResult(JsonNode payload) {
@@ -2911,25 +2904,6 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         JsonNode existing =
                 tool != null && tool.descriptor() instanceof ObjectNode object ? object.get("extensionMetadata") : null;
         return McpAppsMetadataNormalizer.normalize(existing, tool == null ? null : tool.meta());
-    }
-
-    private static ObjectNode descriptorBase(JsonNode descriptor) {
-        return descriptor instanceof ObjectNode object ? object.deepCopy() : JSON.createObjectNode();
-    }
-
-    private static void setOrRemove(ObjectNode object, String field, JsonNode value) {
-        if (value == null || value.isNull() || value.isMissingNode()) object.remove(field);
-        else object.set(field, value.deepCopy());
-    }
-
-    private static void putOrRemoveText(ObjectNode object, String field, String value) {
-        if (value == null) object.remove(field);
-        else object.put(field, value);
-    }
-
-    private static void setExtensionMetadata(ObjectNode descriptor, JsonNode existing, JsonNode meta) {
-        ObjectNode normalized = McpAppsMetadataNormalizer.normalize(existing, meta);
-        if (!normalized.isEmpty()) descriptor.set("extensionMetadata", normalized);
     }
 
     private static ObjectNode promptJson(PromptRecord prompt) {

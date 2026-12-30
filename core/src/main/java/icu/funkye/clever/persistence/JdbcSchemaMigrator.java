@@ -16,6 +16,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Idempotent JDBC schema bootstrap kept behind the JDBC adapter.
@@ -46,7 +47,7 @@ public final class JdbcSchemaMigrator {
 
     // H2 embedded databases are owned by one JVM. Serialize H2 callers in this
     // process; server-mode, multi-process H2 is not a supported HA backend.
-    private static final Object H2_MIGRATION_MONITOR = new Object();
+    private static final ReentrantLock H2_MIGRATION_LOCK = new ReentrantLock();
 
     public void migrate() throws SQLException {
         try (Connection connection = dataSource.getConnection()) {
@@ -54,8 +55,11 @@ public final class JdbcSchemaMigrator {
             // with a SQL dialect other than the actual database engine.
             String product = connection.getMetaData().getDatabaseProductName();
             if ("H2".equalsIgnoreCase(product)) {
-                synchronized (H2_MIGRATION_MONITOR) {
+                H2_MIGRATION_LOCK.lock();
+                try {
                     migrateOnConnection(connection);
+                } finally {
+                    H2_MIGRATION_LOCK.unlock();
                 }
             } else {
                 try (MigrationLock ignored = MigrationLock.acquire(connection, dialect.id(), dataSource)) {

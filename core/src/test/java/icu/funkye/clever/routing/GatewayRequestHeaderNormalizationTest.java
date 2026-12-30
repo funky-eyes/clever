@@ -34,6 +34,22 @@ class GatewayRequestHeaderNormalizationTest {
     }
 
     @Test
+    void multipleCaseCollisionsKeepAllValuesDetachedFromTheCaller() {
+        var input = new java.util.ArrayList<>(List.of("a"));
+        Map<String, List<String>> wire = new LinkedHashMap<>();
+        wire.put("Host", input);
+        wire.put("host", List.of("b"));
+        wire.put("HOST", List.of("c", "d"));
+        var request = new GatewayRequest("POST", "/mcp", null, wire, new byte[0], null);
+        input.clear();
+        wire.clear();
+        assertThat(request.headerValues("host")).containsExactly("a", "b", "c", "d");
+        assertThat(request.transportHosts()).containsExactly("a", "b", "c", "d");
+        assertThatThrownBy(() -> request.headerValues("host").clear())
+                .isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
     void headerTransformsRetainTheTransportHostAndOriginalPath() {
         var request = new GatewayRequest(
                 "POST",

@@ -9,6 +9,7 @@ import icu.funkye.clever.routing.GatewayStreamSink;
 import icu.funkye.clever.routing.HttpSecurityGuard;
 import icu.funkye.clever.routing.Router;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
@@ -31,7 +32,6 @@ import java.net.SocketAddress;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
 
@@ -405,29 +405,40 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
 
         @Override
         public void write(byte[] chunk) throws Exception {
+            writeFrame(chunk, false);
+        }
+
+        @Override
+        public void writeOwned(byte[] chunk) throws Exception {
+            writeFrame(chunk, true);
+        }
+
+        private void writeFrame(byte[] chunk, boolean owned) throws Exception {
             if (chunk == null || chunk.length == 0) return;
             if (!isOpen()) throw new IOException("HTTP stream is closed");
             if (ctx.executor().inEventLoop()) {
                 throw new IllegalStateException("stream producer must not block the Netty event loop");
             }
-            byte[] copy = chunk.clone();
-            CompletableFuture<Void> completion = new CompletableFuture<>();
+            byte[] frame = owned ? chunk : chunk.clone();
+            // Await Netty's own write result on the producer. A stream deadline must still be
+            // able to interrupt this wait while the event loop or downstream socket is stalled.
+            var completion = ctx.newPromise();
             try {
                 ctx.executor().execute(() -> {
                     if (!ctx.channel().isActive()) {
-                        completion.completeExceptionally(new IOException("HTTP stream is closed"));
+                        completion.setFailure(new IOException("HTTP stream is closed"));
                         return;
                     }
-                    ctx.writeAndFlush(new DefaultHttpContent(Unpooled.wrappedBuffer(copy)))
-                            .addListener(future -> {
-                                if (future.isSuccess()) completion.complete(null);
-                                else completion.completeExceptionally(future.cause());
-                            });
+                    try {
+                        ctx.writeAndFlush(new DefaultHttpContent(Unpooled.wrappedBuffer(frame)), completion);
+                    } catch (RuntimeException | Error failure) {
+                        if (!completion.tryFailure(failure)) throw failure;
+                    }
                 });
             } catch (RejectedExecutionException e) {
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/server/HttpRequestDispatcher.java:346", e);
-                completion.completeExceptionally(e);
+                throw e;
             }
             await(completion);
         }
@@ -437,7 +448,7 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
             return ctx.channel().isActive();
         }
 
-        private static void await(CompletableFuture<Void> future) throws Exception {
+        private static void await(ChannelFuture future) throws Exception {
             try {
                 future.get();
             } catch (InterruptedException e) {

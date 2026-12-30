@@ -2,6 +2,12 @@ package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.ApiTokenStore;
+import icu.funkye.clever.auth.ApiTokenValidation;
+import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.CredentialType;
+import icu.funkye.clever.auth.IdentityStore;
+import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.StableKeyHash;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
@@ -12,6 +18,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Types;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -21,10 +28,71 @@ public final class JdbcApiTokenStore implements ApiTokenStore {
     private static final ObjectMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
     private static final TypeReference<Set<String>> STRING_SET = new TypeReference<>() {};
+    private static final String SINGLE_TEAM_DELEGATION =
+            "SELECT t.*,o.* FROM (SELECT jti,subject,name,permissions_json,teams_json,is_admin,issued_at,"
+                    + "expires_at,revoked_at,suspended FROM clever_api_token WHERE jti=?) t LEFT JOIN ("
+                    + JdbcIdentityStore.narrowedPrincipalSql(1)
+                    + ") o ON o.id=t.subject";
     private final DataSource dataSource;
 
     boolean usesDataSource(DataSource candidate) {
         return dataSource == candidate;
+    }
+
+    public boolean sharesDataSource(IdentityStore identities) {
+        return JdbcStorageBackend.isAuthoritativeTransactionDomain(dataSource)
+                && identities instanceof JdbcIdentityStore jdbc
+                && jdbc.usesDataSource(dataSource);
+    }
+
+    /**
+     * The caller already verified the signed single-team API claims against its snapshot. Read the
+     * current token and owner at one fresh statement snapshot on every check. The signed subject and
+     * team bound the lookup only. Validate the catalog before consuming any owner grants.
+     */
+    public ApiTokenRecord requireSingleTeamDelegation(LocalJwtService.TokenClaims claims) throws Exception {
+        return requireDelegation(
+                claims.jti(),
+                claims.subject(),
+                claims.teams(),
+                token -> ApiTokenValidation.requireMatchingActive(
+                        token, claims, Instant.now().getEpochSecond()));
+    }
+
+    /** The verified OIDC mapping identifies a single team. Never treat its external subject as a local owner. */
+    public void requireMappedDelegation(String callerId, String teamId, ApiTokenRecord binding) throws Exception {
+        var teams = Set.of(teamId);
+        if (!teams.equals(binding.teams())) {
+            throw new AuthenticationException("OIDC caller team does not match the authoritative catalog");
+        }
+        requireDelegation(callerId, binding.subject(), teams, token -> {
+            ApiTokenValidation.requireActive(token, Instant.now().getEpochSecond());
+            ApiTokenValidation.requireSameApiToken(binding, token);
+        });
+    }
+
+    @FunctionalInterface
+    private interface TokenCheck {
+        void validate(ApiTokenRecord token) throws AuthenticationException;
+    }
+
+    private ApiTokenRecord requireDelegation(String id, String subject, Set<String> teams, TokenCheck check)
+            throws Exception {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(SINGLE_TEAM_DELEGATION)) {
+            ps.setString(1, id);
+            JdbcIdentityStore.bindNarrowedPrincipal(ps, 2, subject, teams);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) throw new AuthenticationException("Unknown API token");
+                var token = read(rs);
+                check.validate(token);
+                if (!token.subject().equals(rs.getString("id")))
+                    throw new AuthenticationException("Authenticated user no longer exists");
+                var owner = JdbcIdentityStore.readNarrowedPrincipal(rs, CredentialType.SESSION, token.teams());
+                ApiTokenValidation.requireHumanDelegation(token, owner);
+                return token;
+            }
+        }
     }
 
     public JdbcApiTokenStore(DataSource dataSource) {

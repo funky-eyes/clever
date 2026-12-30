@@ -109,7 +109,8 @@ public final class JdbcAuthenticationSnapshotLoader {
                                 r.getBoolean("is_admin"),
                                 new LinkedHashSet<>(),
                                 new LinkedHashSet<>(),
-                                new LinkedHashMap<>()));
+                                new LinkedHashMap<>(),
+                                null));
             }
         }
         try (var s = c.prepareStatement("SELECT team_id,user_id FROM clever_team_member");
@@ -120,18 +121,31 @@ public final class JdbcAuthenticationSnapshotLoader {
                 user.memberships().add(r.getString("team_id"));
             }
         }
-        try (var s = c.prepareStatement("SELECT ur.user_id,ur.scope_type,ur.scope_id,rp.permission "
-                        + "FROM clever_user_role ur JOIN clever_role_permission rp ON rp.role_name=ur.role_name");
+        // Read each permission once rather than multiplying it by every assignment.
+        // Both queries use the database's canonical role name, including under case-insensitive collations.
+        var permissions = new java.util.HashMap<String, Set<String>>();
+        try (var s = c.prepareStatement(
+                        "SELECT r.name,p.permission FROM clever_role_permission p JOIN clever_role r ON r.name=p.role_name");
+                var r = s.executeQuery()) {
+            while (r.next())
+                permissions
+                        .computeIfAbsent(r.getString(1), ignored -> new LinkedHashSet<>())
+                        .add(r.getString(2));
+        }
+        try (var s = c.prepareStatement("SELECT ur.user_id,ur.scope_type,ur.scope_id,r.name "
+                        + "FROM clever_user_role ur JOIN clever_role r ON r.name=ur.role_name");
                 var r = s.executeQuery()) {
             while (r.next()) {
-                User user = users.get(r.getString("user_id"));
+                var granted = permissions.get(r.getString(4));
+                if (granted == null) continue;
+                User user = users.get(r.getString(1));
                 if (user == null) throw new IllegalStateException("Orphaned role assignment");
-                String scope = r.getString("scope_type");
-                if ("GLOBAL".equals(scope)) user.global().add(r.getString("permission"));
+                String scope = r.getString(2);
+                if ("GLOBAL".equals(scope)) user.global().addAll(granted);
                 else if ("TEAM".equals(scope))
                     user.scoped()
-                            .computeIfAbsent(r.getString("scope_id"), ignored -> new LinkedHashSet<>())
-                            .add(r.getString("permission"));
+                            .computeIfAbsent(r.getString(3), ignored -> new LinkedHashSet<>())
+                            .addAll(granted);
                 else throw new IllegalStateException("Unknown role scope");
             }
         }
@@ -147,6 +161,8 @@ public final class JdbcAuthenticationSnapshotLoader {
                 }
             }
         }
+        // Scope dictionaries live only for this transaction. Never cache a token or its state across refreshes.
+        var scopes = new java.util.HashMap<String, Set<String>>();
         Map<String, ApiTokenRecord> tokens = new LinkedHashMap<>();
         try (var s = c.prepareStatement(
                 "SELECT jti,subject,name,permissions_json,teams_json,is_admin,issued_at,expires_at,revoked_at FROM clever_api_token WHERE revoked_at IS NULL AND suspended=FALSE AND expires_at>?")) {
@@ -160,8 +176,8 @@ public final class JdbcAuthenticationSnapshotLoader {
                             r.getString("jti"),
                             r.getString("subject"),
                             r.getString("name"),
-                            stringSet(r.getString("permissions_json")),
-                            teamsJson == null ? null : stringSet(teamsJson),
+                            stringSet(scopes, r.getString("permissions_json")),
+                            teamsJson == null ? null : stringSet(scopes, teamsJson),
                             r.getBoolean("is_admin"),
                             r.getLong("issued_at"),
                             r.getLong("expires_at"),
@@ -171,10 +187,13 @@ public final class JdbcAuthenticationSnapshotLoader {
             }
         }
         JdbcOidcIdentitySnapshot oidc = includeOidcCandidates ? JdbcOidcIdentitySnapshot.load(c) : null;
+        users.replaceAll((id, user) -> user.freeze());
         return new Snapshot(users, sessions, tokens, null, oidc);
     }
 
-    private static Set<String> stringSet(String json) throws Exception {
+    private static Set<String> stringSet(Map<String, Set<String>> scopes, String json) throws Exception {
+        var cached = scopes.get(json);
+        if (cached != null) return cached;
         JsonNode value = JSON.readTree(json);
         if (value == null || !value.isArray()) throw new IllegalStateException("Invalid token scope");
         Set<String> result = new LinkedHashSet<>();
@@ -182,7 +201,9 @@ public final class JdbcAuthenticationSnapshotLoader {
             if (!item.isTextual()) throw new IllegalStateException("Invalid token scope element");
             result.add(item.textValue());
         }
-        return Set.copyOf(result);
+        var frozen = Set.copyOf(result);
+        scopes.put(json, frozen);
+        return frozen;
     }
 
     private record User(
@@ -191,11 +212,18 @@ public final class JdbcAuthenticationSnapshotLoader {
             boolean admin,
             Set<String> memberships,
             Set<String> global,
-            Map<String, Set<String>> scoped) {
+            Map<String, Set<String>> scoped,
+            Principal fullScope) {
         User freeze() {
             Map<String, Set<String>> copy = new LinkedHashMap<>();
             scoped.forEach((k, v) -> copy.put(k, Set.copyOf(v)));
-            return new User(identity, enabled, admin, Set.copyOf(memberships), Set.copyOf(global), Map.copyOf(copy));
+            // Precompute only the immutable full-scope owner. Token validity, delegation and
+            // narrower team claims are still evaluated on every authorization.
+            var full = PrincipalResolution.assemble(
+                            identity.id(), CredentialType.SESSION, admin, admin ? null : memberships, global, copy)
+                    .withUserIdentity(identity);
+            return new User(
+                    identity, enabled, admin, Set.copyOf(memberships), Set.copyOf(global), Map.copyOf(copy), full);
         }
     }
 
@@ -213,9 +241,8 @@ public final class JdbcAuthenticationSnapshotLoader {
                 Map<String, ApiTokenRecord> tokens,
                 JdbcWorkloadAuthenticationSnapshot workloads,
                 JdbcOidcIdentitySnapshot oidc) {
-            Map<String, User> frozen = new LinkedHashMap<>();
-            users.forEach((id, user) -> frozen.put(id, user.freeze()));
-            this.users = Map.copyOf(frozen);
+            // load() freezes the users before construction. withWorkloads can reuse that immutable view.
+            this.users = Map.copyOf(users);
             this.sessions = Map.copyOf(sessions);
             this.tokens = Map.copyOf(tokens);
             this.workloads = workloads;
@@ -410,6 +437,11 @@ public final class JdbcAuthenticationSnapshotLoader {
         private Principal principal(String id, Set<String> narrowed, boolean narrowing) throws AuthenticationException {
             User u = users.get(id);
             if (u == null || !u.enabled()) throw new AuthenticationException("User unavailable");
+            if (u.admin()
+                    || !narrowing
+                    || narrowed == null
+                    || narrowed.isEmpty()
+                    || u.memberships().equals(narrowed)) return u.fullScope();
             Set<String> teams = PrincipalResolution.effectiveTeams(u.admin(), u.memberships(), narrowed, narrowing);
             return PrincipalResolution.assemble(id, CredentialType.SESSION, u.admin(), teams, u.global(), u.scoped())
                     .withUserIdentity(u.identity());

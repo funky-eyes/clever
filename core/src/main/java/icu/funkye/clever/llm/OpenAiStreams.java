@@ -21,11 +21,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.*;
 
 /** Owns the deadlines and cancellable attempts associated with one gateway lifecycle. */
 final class OpenAiStreams implements AutoCloseable {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private static final Map<String, String> HEADERS = Map.of(
             "content-type", "text/event-stream; charset=utf-8", "cache-control", "no-store", "pragma", "no-cache");
     private static final byte[] HEARTBEAT = ": keep-alive\n\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
@@ -276,16 +279,22 @@ final class OpenAiStreams implements AutoCloseable {
             ApacheLlmTransport.Request request, RequestAbortSignal abort, long deadline, Attempt attempt)
             throws IOException, InterruptedException {
         long hardDeadline = attempt.timing == null ? deadline : attempt.timing.requestDeadline();
-        synchronized (this) {
+        lock.lock();
+        try {
             if (closed) {
                 if (attempt.usage != null) attempt.usage.finish(SHUTDOWN, null, null);
                 throw new IOException("LLM service is shutting down");
             }
             active.add(attempt);
-            synchronized (attempt) {
+            attempt.lock.lock();
+            try {
                 attempt.timer = deadlines.schedule(
                         () -> attempt.finish(TIMEOUT), hardDeadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            } finally {
+                attempt.lock.unlock();
             }
+        } finally {
+            lock.unlock();
         }
         try {
             if (abort != RequestAbortSignal.NONE) {
@@ -307,9 +316,12 @@ final class OpenAiStreams implements AutoCloseable {
     @Override
     public void close() {
         Attempt[] pending;
-        synchronized (this) {
+        lock.lock();
+        try {
             closed = true;
             pending = active.toArray(Attempt[]::new);
+        } finally {
+            lock.unlock();
         }
         for (var attempt : pending) attempt.finish(SHUTDOWN);
         deadlines.shutdownNow();
@@ -385,6 +397,8 @@ final class OpenAiStreams implements AutoCloseable {
     }
 
     private final class Attempt {
+        private final ReentrantLock lock = new ReentrantLock();
+
         final ApacheLlmTransport.Stream input;
         final OpenAiSseDecoder decoder = new OpenAiSseDecoder(eventLimit);
         final CompletionChunks chunks;
@@ -510,9 +524,12 @@ final class OpenAiStreams implements AutoCloseable {
             checkActive();
             long budget = deadline - System.nanoTime();
             if (budget <= 0) throw new HttpTimeoutException("Provider stream timed out");
-            synchronized (this) {
+            lock.lock();
+            try {
                 checkActive();
                 if (usage != null) usage.dispatched();
+            } finally {
+                lock.unlock();
             }
             LlmHealthAttempt.dispatched();
             http.open(request, Duration.ofNanos(budget), input);
@@ -600,9 +617,12 @@ final class OpenAiStreams implements AutoCloseable {
 
         private void handOff() throws IOException {
             if (health != null) {
-                synchronized (this) {
+                lock.lock();
+                try {
                     checkActive();
                     handedOff = true;
+                } finally {
+                    lock.unlock();
                 }
             }
         }
@@ -820,21 +840,33 @@ final class OpenAiStreams implements AutoCloseable {
         }
 
         private void write(GatewayStreamSink sink, byte[] frame, LlmStreamOutcome onDelivery) throws Exception {
-            synchronized (this) {
+            lock.lock();
+            try {
                 checkActive();
                 writing = Thread.currentThread();
                 terminalWrite = onDelivery != null;
                 if (terminalWrite) input.cancel();
                 if (sse != null) sse.writing();
+            } finally {
+                lock.unlock();
             }
             try {
-                sink.write(frame);
+                // Chat and Messages allocate a fresh array per projected data frame. Keep terminal
+                // markers, errors, heartbeats and other adapters on the ordinary borrowing contract.
+                if (onDelivery == null
+                        && frame != HEARTBEAT
+                        && (chunks instanceof OpenAiStreamChunks || messages instanceof AnthropicMessageEvents))
+                    sink.writeOwned(frame);
+                else sink.write(frame);
                 if (sse != null) sse.written(frame.length);
                 if (onDelivery != null) finish(onDelivery);
             } finally {
-                synchronized (this) {
+                lock.lock();
+                try {
                     writing = null;
                     terminalWrite = false;
+                } finally {
+                    lock.unlock();
                 }
             }
         }
@@ -845,7 +877,8 @@ final class OpenAiStreams implements AutoCloseable {
 
         private void finish(LlmStreamOutcome reason, boolean beforeRetry, boolean refundable) {
             LlmUsageStore.Counts counts;
-            synchronized (this) {
+            lock.lock();
+            try {
                 if (outcome != null) return;
                 // A client may close immediately on reading [DONE] or an error. Let the terminal write
                 // report whether it was delivered. Its upstream subscription is already cancelled.
@@ -884,9 +917,14 @@ final class OpenAiStreams implements AutoCloseable {
                             };
                     usageWrites.execute(() -> health.finish(healthOutcome));
                 }
+            } finally {
+                lock.unlock();
             }
-            synchronized (OpenAiStreams.this) {
+            OpenAiStreams.this.lock.lock();
+            try {
                 active.remove(this);
+            } finally {
+                OpenAiStreams.this.lock.unlock();
             }
             metrics.llmStreamFinished(reason, counts == null ? -1 : counts.total());
             // Release the shared caller/alias lease on the request thread before the next admission.

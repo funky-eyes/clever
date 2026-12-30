@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 
 import static icu.funkye.clever.llm.OpenAiApi.Failure;
@@ -33,6 +34,8 @@ import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 
 /** Google service-account JWT exchange over the application-owned Apache transport. */
 final class VertexOAuth {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private static final URI GOOGLE_TOKEN_URI = URI.create("https://oauth2.googleapis.com/token");
     private static final String SCOPE = "https://www.googleapis.com/auth/cloud-platform";
     private static final String GRANT = "urn:ietf:params:oauth:grant-type:jwt-bearer";
@@ -257,17 +260,27 @@ final class VertexOAuth {
         return token.value();
     }
 
-    private synchronized Token cached(CacheKey key) {
-        var token = cache.get(key);
-        if (token == null || token.refreshAt() - System.nanoTime() > 0) return token;
-        cache.remove(key);
-        return null;
+    private Token cached(CacheKey key) {
+        lock.lock();
+        try {
+            var token = cache.get(key);
+            if (token == null || token.refreshAt() - System.nanoTime() > 0) return token;
+            cache.remove(key);
+            return null;
+        } finally {
+            lock.unlock();
+        }
     }
 
-    private synchronized void remember(CacheKey key, Token token) {
-        if (token.refreshAt() - System.nanoTime() <= 0) return;
-        cache.put(key, token);
-        if (cache.size() > MAX_CACHE) cache.pollFirstEntry();
+    private void remember(CacheKey key, Token token) {
+        lock.lock();
+        try {
+            if (token.refreshAt() - System.nanoTime() <= 0) return;
+            cache.put(key, token);
+            if (cache.size() > MAX_CACHE) cache.pollFirstEntry();
+        } finally {
+            lock.unlock();
+        }
     }
 
     private static Token token(ApacheLlmTransport.Response response) {

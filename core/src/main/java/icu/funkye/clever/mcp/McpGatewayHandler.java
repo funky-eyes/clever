@@ -366,7 +366,7 @@ public final class McpGatewayHandler implements GatewayHandler {
                         case "server/discover" -> {
                             ObjectNode result = discover(envelope.id(), request);
                             if (initialView != null) {
-                                McpSnapshotAccess.View current = snapshotAccess.current(request);
+                                McpSnapshotAccess.View current = snapshotAccess.current(request, initialView);
                                 if (initialView.snapshot() != current.snapshot()
                                         || !initialView.principal().equals(current.principal())) {
                                     throw new SnapshotUnavailableException();
@@ -603,7 +603,7 @@ public final class McpGatewayHandler implements GatewayHandler {
     private boolean notificationViewIsCurrent(GatewayRequest request, McpSnapshotAccess.View initialView) {
         if (initialView == null) return true;
         try {
-            McpSnapshotAccess.View current = snapshotAccess.current(request);
+            McpSnapshotAccess.View current = snapshotAccess.current(request, initialView);
             return initialView.snapshot() == current.snapshot()
                     && initialView.principal().equals(current.principal());
         } catch (Exception unavailable) {

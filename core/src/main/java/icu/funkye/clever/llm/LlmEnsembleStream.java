@@ -10,11 +10,14 @@ import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 
 /** Holds the judge permit until both its dispatch worker and the response producer have exited. */
 final class LlmEnsembleStream {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private final Semaphore capacity;
     private final AtomicInteger owners = new AtomicInteger(2);
     private GatewayResponse upstream;
@@ -35,11 +38,14 @@ final class LlmEnsembleStream {
             reply.abortStream();
             throw OpenAiApi.Failure.provider();
         }
-        synchronized (this) {
+        lock.lock();
+        try {
             if (!closed) {
                 upstream = reply;
                 return;
             }
+        } finally {
+            lock.unlock();
         }
         // Cancellation won while a non-interruptible dispatch was opening the connection.
         reply.abortStream();
@@ -59,12 +65,15 @@ final class LlmEnsembleStream {
     void abort() {
         GatewayResponse reply;
         boolean unopened;
-        synchronized (this) {
+        lock.lock();
+        try {
             if (closed) return;
             closed = true;
             unopened = !started;
             reply = upstream;
             upstream = null;
+        } finally {
+            lock.unlock();
         }
         try {
             if (reply != null) reply.abortStream();
@@ -74,15 +83,21 @@ final class LlmEnsembleStream {
     }
 
     private void produce(GatewayResponse inspected, GatewayStreamSink sink) throws Exception {
-        synchronized (this) {
+        lock.lock();
+        try {
             if (closed || started) throw new IOException("Judge stream is unavailable");
             started = true;
+        } finally {
+            lock.unlock();
         }
         try {
             inspected.stream().produce(sink);
-            synchronized (this) {
+            lock.lock();
+            try {
                 closed = true;
                 upstream = null;
+            } finally {
+                lock.unlock();
             }
         } finally {
             try {

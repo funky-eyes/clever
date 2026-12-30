@@ -8,9 +8,14 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Bounded ordered resource writes, with capacity reserved before upstream mutation. */
 public final class LlmResourceWriteQueue implements AutoCloseable {
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Condition workChanged = lock.newCondition();
+
     private static final Logger LOG = LoggerFactory.getLogger(LlmResourceWriteQueue.class);
     private final int capacity;
     private final Duration shutdownTimeout;
@@ -34,10 +39,15 @@ public final class LlmResourceWriteQueue implements AutoCloseable {
         worker = Thread.ofVirtual().name("clever-llm-resource-writes").start(this::flush);
     }
 
-    synchronized Reservation reserve() {
-        if (!accepting || occupied == capacity) return null;
-        occupied++;
-        return new Reservation();
+    Reservation reserve() {
+        lock.lock();
+        try {
+            if (!accepting || occupied == capacity) return null;
+            occupied++;
+            return new Reservation();
+        } finally {
+            lock.unlock();
+        }
     }
 
     final class Reservation implements AutoCloseable {
@@ -45,23 +55,29 @@ public final class LlmResourceWriteQueue implements AutoCloseable {
 
         void submit(Write write) {
             Objects.requireNonNull(write);
-            synchronized (LlmResourceWriteQueue.this) {
+            LlmResourceWriteQueue.this.lock.lock();
+            try {
                 if (completed) throw new IllegalStateException("Reservation already completed");
                 if (terminated) throw new IllegalStateException("Resource writer has stopped");
                 completed = true;
                 pending.addLast(write);
-                LlmResourceWriteQueue.this.notifyAll();
+                workChanged.signalAll();
+            } finally {
+                LlmResourceWriteQueue.this.lock.unlock();
             }
         }
 
         @Override
         public void close() {
-            synchronized (LlmResourceWriteQueue.this) {
+            LlmResourceWriteQueue.this.lock.lock();
+            try {
                 if (!completed) {
                     completed = true;
                     occupied--;
-                    LlmResourceWriteQueue.this.notifyAll();
+                    workChanged.signalAll();
                 }
+            } finally {
+                LlmResourceWriteQueue.this.lock.unlock();
             }
         }
     }
@@ -76,9 +92,14 @@ public final class LlmResourceWriteQueue implements AutoCloseable {
         LOG.warn("LLM resource write rejected by durable ownership or binding checks");
     }
 
-    private synchronized Write next() throws InterruptedException {
-        while (pending.isEmpty() && (accepting || occupied > 0)) wait();
-        return pending.peekFirst();
+    private Write next() throws InterruptedException {
+        lock.lock();
+        try {
+            while (pending.isEmpty() && (accepting || occupied > 0)) workChanged.await();
+            return pending.peekFirst();
+        } finally {
+            lock.unlock();
+        }
     }
 
     private void flush() {
@@ -94,10 +115,13 @@ public final class LlmResourceWriteQueue implements AutoCloseable {
                     delay = Math.min(2000, delay * 2);
                     continue;
                 }
-                synchronized (this) {
+                lock.lock();
+                try {
                     pending.removeFirst();
                     occupied--;
-                    notifyAll();
+                    workChanged.signalAll();
+                } finally {
+                    lock.unlock();
                 }
                 delay = 100;
             }
@@ -108,19 +132,25 @@ public final class LlmResourceWriteQueue implements AutoCloseable {
 
     @Override
     public void close() throws InterruptedException {
-        synchronized (this) {
+        lock.lock();
+        try {
             accepting = false;
-            notifyAll();
+            workChanged.signalAll();
+        } finally {
+            lock.unlock();
         }
         boolean drained = false;
         try {
             drained = worker.join(shutdownTimeout);
         } finally {
             if (!drained) {
-                synchronized (this) {
+                lock.lock();
+                try {
                     terminated = true;
                     if (occupied > 0)
                         LOG.warn("LLM resource shutdown left {} reservations or writes in memory", occupied);
+                } finally {
+                    lock.unlock();
                 }
                 worker.interrupt();
             }

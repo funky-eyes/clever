@@ -163,8 +163,9 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
         this.maxStalenessNanos =
                 Objects.requireNonNull(maxStaleness, "maxStaleness").toNanos();
         this.outageMaxAgeNanos = Math.max(maxStalenessNanos, outageMaxAge.toNanos());
-        if (maxStalenessNanos <= 0 || intervalNanos <= 0 || intervalNanos >= maxStalenessNanos) {
-            throw new IllegalArgumentException("Refresh interval must be positive and below maximum staleness");
+        if (maxStalenessNanos <= 0 || intervalNanos <= 0 || intervalNanos > maxStalenessNanos) {
+            throw new IllegalArgumentException(
+                    "Refresh interval must be positive and must not exceed maximum staleness");
         }
         this.scheduler = Executors.newSingleThreadScheduledExecutor(task ->
                 Thread.ofPlatform().daemon(true).name("clever-snapshot-refresh").unstarted(task));
@@ -173,8 +174,40 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
     public void start() {
         if (closed.get()) throw new IllegalStateException("Snapshot is closed");
         if (started.compareAndSet(false, true)) {
-            scheduler.scheduleWithFixedDelay(this::refresh, 0, intervalNanos, TimeUnit.NANOSECONDS);
+            scheduler.execute(this::refreshBeforeExpiry);
         }
+    }
+
+    // Age starts before loading. With equal bounds a fixed delay after publication would
+    // guarantee an expired gap every cycle. Allow twice the last load time for the next
+    // publication, with a small scheduling margin and bounded retries after a slow read.
+    private void refreshBeforeExpiry() {
+        long start = System.nanoTime();
+        refresh();
+        long delay = scheduledDelayNanos(System.nanoTime() - start);
+        if (closed.get()) return;
+        try {
+            scheduler.schedule(this::refreshBeforeExpiry, delay, TimeUnit.NANOSECONDS);
+        } catch (java.util.concurrent.RejectedExecutionException stopped) {
+            if (!closed.get()) throw stopped;
+        }
+    }
+
+    long scheduledDelayNanos(long elapsed) {
+        return nextDelayNanos(intervalNanos, maxStalenessNanos, elapsed, preparePublication != null);
+    }
+
+    static long nextDelayNanos(long interval, long maxAge, long elapsed) {
+        return nextDelayNanos(interval, maxAge, elapsed, false);
+    }
+
+    private static long nextDelayNanos(long interval, long maxAge, long elapsed, boolean needsPredecessor) {
+        long margin = Math.min(maxAge / 4, TimeUnit.MILLISECONDS.toNanos(100));
+        long loadBudget = 2 * Math.min(elapsed, maxAge / 4);
+        // A late publication loses its predecessor's identity even if the policy is unchanged.
+        // Allow scheduler jitter on top of the load budget when publication depends on that identity.
+        long reserve = needsPredecessor ? loadBudget + margin : Math.max(margin, loadBudget);
+        return Math.min(interval, Math.max(margin, maxAge - reserve - elapsed));
     }
 
     /** Returns the current value only while its original refresh remains within the age bound. */

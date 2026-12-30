@@ -14,6 +14,8 @@ import icu.funkye.clever.snapshot.BoundedSnapshot;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
@@ -96,17 +98,222 @@ class LlmSnapshotCallerTest {
     }
 
     @Test
+    void legacyRoutingAttemptChecksOwnerOncePerAttempt() throws Exception {
+        String url = "jdbc:h2:mem:legacy-attempt-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var jwt = new LocalJwtService(Optional.of("test-only-legacy-attempt-signing-key"));
+        try (var backend = new JdbcStorageBackend(config(url), cipher);
+                var connection = java.sql.DriverManager.getConnection(url, "sa", "");
+                var observer = connection.createStatement()) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner", null, null, "hash", true, List.of());
+            var team = identities.createTeam("team", "", owner.id(), List.of()).id();
+            var tokens = stores.require(ApiTokenStore.class);
+            long now = Instant.now().getEpochSecond();
+            var token = tokens.create(new ApiTokenRecord(
+                    "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null));
+            var auth = new AuthService(
+                    CleverConfig.fromSystem(),
+                    jwt,
+                    tokens,
+                    identities,
+                    new SessionTokenService(stores.require(SessionTokenStore.class)));
+            var access = new LlmCallerAccess(
+                    auth, stores.require(LlmCallerStore.class), new UpstreamTargetPolicy(Set.of(), false));
+            var caller = access.verify(new GatewayRequest(
+                    "POST",
+                    "/v1/chat/completions",
+                    null,
+                    Map.of("authorization", List.of("Bearer " + jwt.issueApiToken(token))),
+                    new byte[0],
+                    null));
+            var route =
+                    new LlmRegistry.Route(team, "chat", "model", 1, "provider", 2, "https://example.org", 0, "openai");
+            var one = java.math.BigDecimal.ONE;
+            var rank = new LlmSpendStore.Pricing(
+                    17, new LlmSpendStore.Price(LlmSpendStore.Currency.USD, one, one, one, one));
+            observer.execute("SET QUERY_STATISTICS TRUE");
+            var ordinary = access.routingAttempt(caller, route, LlmRoutingSignal.Kind.CHAT, 1000, false, null);
+            assertThat(ordinary.priceCaptured()).isFalse();
+            assertThat(ordinary.selectedPrice()).isNull();
+            assertThat(ordinary.quotas()).isNull();
+            assertThat(ordinary.budgets()).isNull();
+            var ranked = access.routingAttempt(caller, route, LlmRoutingSignal.Kind.CHAT, 1000, true, rank);
+            assertThat(ranked.priceCaptured()).isTrue();
+            assertThat(ranked.selectedPrice()).isSameAs(rank);
+            assertThat(ranked.priceVersion()).isEqualTo(17);
+            try (var result = observer.executeQuery(
+                    """
+                    SELECT SUM(EXECUTION_COUNT) FROM INFORMATION_SCHEMA.QUERY_STATISTICS
+                    WHERE UPPER(SQL_STATEMENT) LIKE 'SELECT * FROM CLEVER_API_TOKEN WHERE JTI=%'
+                    """)) {
+                assertThat(result.next()).isTrue();
+                assertThat(result.getLong(1))
+                        .as("one legacy token read per attempt")
+                        .isEqualTo(2);
+            }
+            observer.execute("SET QUERY_STATISTICS FALSE");
+            assertThat(observer.executeUpdate("UPDATE clever_user SET enabled=FALSE"))
+                    .isOne();
+            assertThatThrownBy(() -> access.routingAttempt(caller, route, LlmRoutingSignal.Kind.CHAT, 1000, true, rank))
+                    .isInstanceOf(AuthenticationException.class);
+        }
+    }
+
+    private static long delegationChecks(java.sql.Statement observer) throws java.sql.SQLException {
+        try (var result = observer.executeQuery(
+                """
+                SELECT SUM(EXECUTION_COUNT) FROM INFORMATION_SCHEMA.QUERY_STATISTICS
+                WHERE UPPER(SQL_STATEMENT) LIKE '%CLEVER_API_TOKEN%'
+                  AND UPPER(SQL_STATEMENT) LIKE '%CLEVER_USER_ROLE%'
+                  AND UPPER(SQL_STATEMENT) NOT LIKE '%QUERY_STATISTICS%'
+                """)) {
+            assertThat(result.next()).isTrue();
+            return result.getLong(1);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void memoryChatUsesOnlyPublishedCallerStateAndSettlesDeliveredUsage(boolean explicit) throws Exception {
+        Map<String, String> settings = explicit ? Map.of("CLEVER_LLM_ACCOUNTING_MODE", "memory") : Map.of();
+        String url = "jdbc:h2:mem:llm-memory-chat-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var config = config(url);
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var jwt = new LocalJwtService(Optional.of("test-only-llm-memory-chat-signing-key"));
+        var calls = new AtomicInteger();
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                calls.incrementAndGet();
+                exchange.getRequestBody().readAllBytes();
+                byte[] reply =
+                        """
+                        {"id":"one","object":"chat.completion","created":1,"model":"upstream",
+                         "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+                         "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}
+                        """
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, reply.length);
+                exchange.getResponseBody().write(reply);
+            }
+        });
+        upstream.start();
+        try (var backend = new JdbcStorageBackend(config, cipher);
+                var reader = new JdbcStorageBackend(config, cipher)) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner", null, null, "hash", false, List.of());
+            var team = identities.createTeam("team", "", owner.id(), List.of()).id();
+            var registry = stores.require(LlmRegistry.class);
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "provider",
+                            team,
+                            "provider",
+                            "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1",
+                            "openai",
+                            true,
+                            true,
+                            0),
+                    "secret");
+            registry.createModel(new LlmRegistry.Model("model", team, "chat", "provider", "upstream", true, 0));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+            stores.require(LlmCallerStore.class).issue(token, Set.of("model"));
+            var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var current = new AtomicReference<>(loader.load());
+            var auth = new AuthService(
+                    config,
+                    jwt,
+                    reader.stores().require(ApiTokenStore.class),
+                    reader.stores().require(IdentityStore.class),
+                    new SessionTokenService(reader.stores().require(SessionTokenStore.class)));
+            var durable = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
+            var metrics = icu.funkye.clever.observability.PlatformRuntimeMetrics.disabled();
+            var timeout = java.time.Duration.ofSeconds(10);
+            try (var prices = new LlmPriceSnapshot(durable);
+                    var queue = new LlmUsageWriteQueue(metrics);
+                    var transport = new ApacheLlmTransport(2, timeout);
+                    var usage = LlmAsyncUsageStore.fromSettings(durable, queue, prices, config, metrics, settings);
+                    var adapter = new OpenAiChatAdapter(transport, timeout, 65536, 65536, metrics, usage)) {
+                var access = LlmCallerAccess.fromSystemWithSnapshot(
+                        auth,
+                        stores.require(LlmCallerStore.class),
+                        new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                        LlmOidcCallers.disabled(),
+                        registry,
+                        stores.require(LlmProviderAccountStore.class),
+                        current::get,
+                        usage);
+                var router = new Router();
+                new OpenAiApi(access, adapter, 65536).register(router);
+                try (var gateway = new NettyHttp1TestServer(router);
+                        var monitor = java.sql.DriverManager.getConnection(url, "sa", "");
+                        var observer = monitor.createStatement()) {
+                    String path = "/v1/chat/completions";
+                    String bearer = jwt.issueApiToken(token);
+                    String body =
+                            """
+                            {"model":"chat","messages":[{"role":"user","content":"hello"}]}
+                            """;
+                    observer.execute("SET QUERY_STATISTICS TRUE");
+                    var first = gateway.post(path, bearer, body);
+                    assertThat(first.statusCode()).as(first.body()).isEqualTo(200);
+                    assertThat(calls).hasValue(1);
+                    assertThat(delegationChecks(observer))
+                            .as("memory Chat live delegation SQL")
+                            .isZero();
+                    observer.execute("SET QUERY_STATISTICS FALSE");
+
+                    // The independent authority pool cannot rescue a missing snapshot or observe a newer token.
+                    reader.close();
+                    var published = current.getAndSet(null);
+                    assertThat(gateway.post(path, bearer, body).statusCode()).isEqualTo(503);
+                    assertThat(calls).hasValue(1);
+                    current.set(published);
+                    assertThat(stores.require(ApiTokenStore.class).revoke(token.jti(), owner.id(), false, now + 1))
+                            .isTrue();
+                    var frozen = gateway.post(path, bearer, body);
+                    assertThat(frozen.statusCode()).as(frozen.body()).isEqualTo(200);
+                    assertThat(calls).hasValue(2);
+                    var revoked = loader.load();
+                    JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(published, revoked);
+                    current.set(revoked);
+                    assertThat(gateway.post(path, bearer, body).statusCode()).isEqualTo(401);
+                    assertThat(calls).hasValue(2);
+                }
+            }
+            var aggregate = durable.aggregate(team, token.jti(), "model");
+            assertThat(aggregate.requests()).isEqualTo(2);
+            assertThat(aggregate.attempts()).isEqualTo(2);
+            assertThat(aggregate.succeeded()).isEqualTo(2);
+            assertThat(aggregate.pending()).isZero();
+            assertThat(aggregate.total()).isEqualByComparingTo("6");
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    @Test
     void loginDuringUpstreamResponseDoesNotInvalidateTheDelegatedCall() throws Exception {
         String url = "jdbc:h2:mem:llm-login-race-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
         var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
         var jwt = new LocalJwtService(Optional.of("test-only-llm-login-race-signing-key"));
         var entered = new AtomicReference<>(new CountDownLatch(1));
         var release = new AtomicReference<>(new CountDownLatch(1));
+        var lastBody = new AtomicReference<byte[]>();
         var calls = new AtomicInteger();
         var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         upstream.createContext("/v1/chat/completions", exchange -> {
             try (exchange) {
                 calls.incrementAndGet();
+                lastBody.set(exchange.getRequestBody().readAllBytes());
                 entered.get().countDown();
                 try {
                     if (!release.get().await(10, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
@@ -145,10 +352,28 @@ class LlmSnapshotCallerTest {
                             0),
                     "secret");
             registry.createModel(new LlmRegistry.Model("model", team, "chat", "provider", "upstream", true, 0));
+            registry.createModel(
+                    new LlmRegistry.Model("mapped", team, "mapped", "provider", "mapped-upstream", true, 0));
+            registry.replaceFallbacks(
+                    team,
+                    "mapped",
+                    new LlmRegistry.Fallbacks(
+                            0,
+                            List.of(),
+                            LlmRegistry.RoutingStrategy.FAILOVER,
+                            1,
+                            LlmRetryPolicy.DEFAULT,
+                            LlmHealthPolicy.DEFAULT,
+                            0,
+                            new LlmRoutingTags(List.of("default"), Map.of()),
+                            LlmTargetTimeouts.Policy.DEFAULT,
+                            LlmResponsesSurface.Policy.DEFAULT,
+                            LlmModelNetworks.NONE,
+                            new LlmEffortMapping.Policy(new LlmEffortMapping(Map.of("low", "high")), Map.of())));
             long now = Instant.now().getEpochSecond();
             var token = new ApiTokenRecord(
                     "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
-            stores.require(LlmCallerStore.class).issue(token, Set.of("model"));
+            stores.require(LlmCallerStore.class).issue(token, Set.of("model", "mapped"));
             var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
             var current = new AtomicReference<>(loader.load());
             var auth = new AuthService(
@@ -183,12 +408,38 @@ class LlmSnapshotCallerTest {
                     LlmHttpPluginSnapshot.configure(
                             router, icu.funkye.clever.plugins.PluginPipeline.disabled(), current::get);
                     new OpenAiApi(access, adapter, 65536).register(router);
-                    try (var gateway = new NettyHttp1TestServer(router)) {
+                    try (var gateway = new NettyHttp1TestServer(router);
+                            var monitor = java.sql.DriverManager.getConnection(url, "sa", "");
+                            var observer = monitor.createStatement()) {
+                        // Hold the published snapshot fixed while the live owner is disabled and restored.
+                        try (var connection = java.sql.DriverManager.getConnection(url, "sa", "");
+                                var update =
+                                        connection.prepareStatement("UPDATE clever_user SET enabled=? WHERE id=?")) {
+                            update.setBoolean(1, false);
+                            update.setString(2, owner.id());
+                            assertThat(update.executeUpdate()).isOne();
+                            observer.execute("SET QUERY_STATISTICS TRUE");
+                            var disabled = gateway.post(
+                                    "/v1/chat/completions",
+                                    jwt.issueApiToken(token),
+                                    "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}");
+                            assertThat(disabled.statusCode())
+                                    .as(disabled.body())
+                                    .isEqualTo(401);
+                            assertThat(calls).hasValue(0);
+                            assertThat(delegationChecks(observer))
+                                    .as("combined live checks")
+                                    .isOne();
+                            update.setBoolean(1, true);
+                            assertThat(update.executeUpdate()).isOne();
+                        }
+                        long initial = delegationChecks(observer);
                         var response = workers.submit(() -> gateway.post(
                                 "/v1/chat/completions",
                                 jwt.issueApiToken(token),
                                 "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}"));
                         assertThat(entered.get().await(10, TimeUnit.SECONDS)).isTrue();
+                        long beforeSend = delegationChecks(observer);
                         var sessions = new SessionTokenService(stores.require(SessionTokenStore.class));
                         sessions.issue(jwt, owner.id(), null, owner.version(), now, now + 3600);
                         var previous = current.get();
@@ -200,13 +451,61 @@ class LlmSnapshotCallerTest {
                         assertThat(reply.statusCode()).as(reply.body()).isEqualTo(200);
                         assertThat(reply.body()).contains("ok");
                         assertThat(calls).hasValue(1);
+                        assertThat(delegationChecks(observer) - beforeSend)
+                                .as("live check before returning the response")
+                                .isOne();
+
+                        // No snapshot refresh here. A live suspension during the provider call must still
+                        // fence delivery, while the dispatched usage remains chargeable exactly once.
                         entered.set(new CountDownLatch(1));
                         release.set(new CountDownLatch(1));
-                        var inFlight = workers.submit(() -> gateway.post(
+                        var suspended = workers.submit(() -> gateway.post(
                                 "/v1/chat/completions",
                                 jwt.issueApiToken(token),
                                 "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}"));
                         assertThat(entered.get().await(10, TimeUnit.SECONDS)).isTrue();
+                        assertThat(observer.executeUpdate(
+                                        "UPDATE clever_api_token SET suspended=TRUE WHERE jti='caller'"))
+                                .isOne();
+                        release.get().countDown();
+                        var rejected = suspended.get(15, TimeUnit.SECONDS);
+                        assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(401);
+                        assertThat(rejected.body()).contains("invalid_api_key").doesNotContain("choices");
+                        assertThat(calls).hasValue(2);
+                        assertThat(observer.executeUpdate(
+                                        "UPDATE clever_api_token SET suspended=FALSE WHERE jti='caller'"))
+                                .isOne();
+
+                        // Both policy selection by server tags and an effort rewrite retain their full checks.
+                        long mappedStart = delegationChecks(observer);
+                        var mapped = gateway.post(
+                                "/v1/chat/completions",
+                                jwt.issueApiToken(token),
+                                """
+                                {"model":"mapped","reasoning_effort":"low","messages":[{"role":"user","content":"hello"}]}
+                                """);
+                        assertThat(mapped.statusCode()).as(mapped.body()).isEqualTo(200);
+                        assertThat(OpenAiChatJson.JSON
+                                        .readTree(lastBody.get())
+                                        .path("reasoning_effort")
+                                        .stringValue())
+                                .isEqualTo("high");
+                        assertThat(delegationChecks(observer) - mappedStart)
+                                .as("seven checks before dispatch and one before delivery")
+                                .isEqualTo(8);
+                        assertThat(calls).hasValue(3);
+
+                        entered.set(new CountDownLatch(1));
+                        release.set(new CountDownLatch(1));
+                        long taggedStart = delegationChecks(observer);
+                        var inFlight = workers.submit(() -> gateway.post(
+                                "/v1/chat/completions",
+                                jwt.issueApiToken(token),
+                                "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}",
+                                Map.of(LlmRoutingTags.HEADER, List.of("tagged"))));
+                        assertThat(entered.get().await(10, TimeUnit.SECONDS)).isTrue();
+                        long taggedChecks = delegationChecks(observer) - taggedStart;
+                        observer.execute("SET QUERY_STATISTICS FALSE");
                         assertThat(stores.require(ApiTokenStore.class).revoke(token.jti(), owner.id(), false, now + 1))
                                 .isTrue();
                         var revoked = loader.load();
@@ -223,11 +522,16 @@ class LlmSnapshotCallerTest {
                                 jwt.issueApiToken(token),
                                 "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}");
                         assertThat(denied.statusCode()).isEqualTo(401);
-                        assertThat(calls).hasValue(2);
+                        assertThat(calls).hasValue(4);
+                        assertThat(List.of(beforeSend - initial, taggedChecks))
+                                .as("live checks before plain and tagged Chat dispatch")
+                                .containsExactly(5L, 6L);
                     }
                 }
             }
-            assertThat(durable.aggregate(team, token.jti(), "model").attempts()).isEqualTo(2);
+            assertThat(durable.aggregate(team, token.jti(), "model").attempts()).isEqualTo(3);
+            assertThat(durable.aggregate(team, token.jti(), "mapped").attempts())
+                    .isOne();
         } finally {
             release.get().countDown();
             upstream.stop(0);
@@ -562,16 +866,7 @@ class LlmSnapshotCallerTest {
                                 clearedChoice,
                                 (id, model1, adapter1, endpoint, secret) -> secret))
                         .isEqualTo("secret");
-                var attempt = new LlmRoutingSignal.Attempt(
-                                LlmRoutingSignal.Kind.CHAT,
-                                route.providerVersion(),
-                                1000,
-                                null,
-                                false,
-                                access.snapshotPricing(caller, route),
-                                true)
-                        .withQuotas(access.snapshotQuotas(caller))
-                        .withBudgets(access.snapshotBudgets(caller));
+                var attempt = access.routingAttempt(caller, route, LlmRoutingSignal.Kind.CHAT, 1000, false, null);
                 var window = LlmSpendStore.Period.DAY.window(System.currentTimeMillis(), "UTC");
                 var eurBudget = new LlmSpendStore.Budget(1, LlmSpendStore.Currency.EUR, java.math.BigDecimal.TEN);
                 var zero = new LlmSpendStore.Totals(
@@ -755,6 +1050,17 @@ class LlmSnapshotCallerTest {
             var token = new ApiTokenRecord(
                     "caller", "bootstrap", "caller", Set.of("llm.invoke"), Set.of(team), true, now, now + 3600, null);
             stores.require(LlmCallerStore.class).issue(token, Set.of("model"));
+            var delegated = new ApiTokenRecord(
+                    "delegated",
+                    owner.id(),
+                    "delegated",
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            stores.require(LlmCallerStore.class).issue(delegated, Set.of("model"));
             var readStores = reader.stores();
             var auth = new AuthService(
                     bootstrapConfig(),
@@ -780,7 +1086,58 @@ class LlmSnapshotCallerTest {
                     Map.of("authorization", List.of("Bearer " + jwt.issueApiToken(token))),
                     new byte[0],
                     null);
+            var human = new GatewayRequest(
+                    "GET",
+                    "/v1/models",
+                    null,
+                    Map.of("authorization", List.of("Bearer " + jwt.issueApiToken(delegated))),
+                    new byte[0],
+                    null);
+            assertThat(access.discover(human))
+                    .extracting(LlmCallerStore.Alias::name)
+                    .containsExactly("chat");
+            var verifiedHuman = access.verify(human);
+            var humanRoute = access.candidates(verifiedHuman, "chat").getFirst();
+            var one = java.math.BigDecimal.ONE;
+            var rank = new LlmSpendStore.Pricing(
+                    17, new LlmSpendStore.Price(LlmSpendStore.Currency.USD, one, one, one, one));
+            var ranked = access.routingAttempt(verifiedHuman, humanRoute, LlmRoutingSignal.Kind.CHAT, 1000, true, rank);
+            assertThat(ranked.selectedPrice()).isSameAs(rank);
+            assertThat(ranked.priceVersion()).isEqualTo(17);
+            assertThat(ranked.priceCaptured()).isTrue();
+            assertThat(ranked.fallback()).isTrue();
+            assertThat(ranked.quotas()).isSameAs(current.get().quotas());
+            assertThat(ranked.budgets()).isSameAs(current.get().budgets());
+            var selected = access.initialChat(verifiedHuman, "chat");
+            assertThat(selected.routes()).containsExactly(humanRoute);
+            assertThat(selected.policy()).isNotNull().isSameAs(access.chatPolicy(verifiedHuman, humanRoute));
+            assertThatThrownBy(() -> access.initialChat(verifiedHuman, "missing"))
+                    .isInstanceOf(LlmCallerAccess.Denied.class);
+            assertThatThrownBy(() -> access.candidates(verifiedHuman, "missing"))
+                    .isInstanceOf(LlmCallerAccess.Denied.class);
+            var original = current.get();
+            identities.createUser("unrelated", null, null, "hash", false, List.of());
+            var unrelated = loader.load();
+            JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(original, unrelated);
+            assertThat(original.samePolicyGeneration(unrelated)).isFalse();
+            current.set(unrelated);
+            verifiedHuman.requireCurrentPolicy();
+            assertThat(access.initialChat(verifiedHuman, "chat").policy()).isSameAs(selected.policy());
             reader.close();
+            // A failed authority wins even over a failed lookup. Earlier success cannot authorize later reads.
+            assertThatThrownBy(() -> access.initialChat(verifiedHuman, "missing"))
+                    .isInstanceOf(AuthenticationStoreUnavailableException.class);
+            assertThatThrownBy(() -> access.initialChat(verifiedHuman, "chat"))
+                    .isInstanceOf(AuthenticationStoreUnavailableException.class);
+            assertThatThrownBy(() -> access.candidates(verifiedHuman, "missing"))
+                    .isInstanceOf(AuthenticationStoreUnavailableException.class);
+            assertThatThrownBy(() -> access.chatPolicy(verifiedHuman, humanRoute))
+                    .isInstanceOf(AuthenticationStoreUnavailableException.class);
+            assertThatThrownBy(() -> access.providerAccounts(verifiedHuman, humanRoute))
+                    .isInstanceOf(AuthenticationStoreUnavailableException.class);
+            assertThatThrownBy(() -> access.routingAttempt(
+                            verifiedHuman, humanRoute, LlmRoutingSignal.Kind.CHAT, 1000, false, rank))
+                    .isInstanceOf(AuthenticationStoreUnavailableException.class);
             assertThat(access.discover(request))
                     .extracting(LlmCallerStore.Alias::name)
                     .containsExactly("chat");
@@ -817,6 +1174,16 @@ class LlmSnapshotCallerTest {
                 var router = new Router();
                 new OpenAiApi(access, adapter, 65536).register(router);
                 try (var gateway = new NettyHttp1TestServer(router)) {
+                    // A warm snapshot may serve the bootstrap caller but cannot replace a human's live check.
+                    var unavailable = gateway.post(
+                            "/v1/chat/completions",
+                            jwt.issueApiToken(delegated),
+                            "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}");
+                    assertThat(unavailable.statusCode()).as(unavailable.body()).isEqualTo(503);
+                    assertThat(unavailable.body())
+                            .contains("service_unavailable")
+                            .doesNotContain(delegated.jti());
+                    assertThat(calls).hasValue(1);
                     var response = gateway.post(
                             "/v1/chat/completions",
                             jwt.issueApiToken(token),
@@ -830,6 +1197,10 @@ class LlmSnapshotCallerTest {
             assertThat(durable.aggregate(team, token.jti(), "model").attempts()).isOne();
             registry.updateProvider(provider, true, "rotated");
             current.set(loader.load());
+            assertThatThrownBy(stale::requireCurrentPolicy)
+                    .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+            assertThatThrownBy(() -> access.initialChat(stale, "chat"))
+                    .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
             assertThatThrownBy(() -> access.dispatch(stale, route, (id, model, adapter, endpoint, secret) -> {
                         calls.incrementAndGet();
                         return 0;
@@ -838,6 +1209,33 @@ class LlmSnapshotCallerTest {
             assertThat(calls).hasValue(2);
             assertThat(access.<String>invoke(request, "chat", (id, model, adapter, endpoint, secret) -> secret))
                     .isEqualTo("rotated");
+
+            // Publish a revoked generation between the initial identity read and the HTTP policy check.
+            // An observed token revocation must win over a generic policy-generation failure.
+            assertThat(stores.require(ApiTokenStore.class).revoke(token.jti(), token.subject(), false, now + 1))
+                    .isTrue();
+            var revoked = loader.load();
+            JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(current.get(), revoked);
+            // Initial selection, health reconciliation and identity verification see the old generation.
+            var remaining = new AtomicInteger(3);
+            var changed = LlmCallerAccess.fromSystemWithSnapshot(
+                    auth,
+                    readStores.require(LlmCallerStore.class),
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                    LlmOidcCallers.disabled(),
+                    readStores.require(LlmRegistry.class),
+                    readStores.require(LlmProviderAccountStore.class),
+                    () -> remaining.getAndDecrement() > 0 ? current.get() : revoked,
+                    null);
+            assertThatThrownBy(() -> changed.verify(request)).isInstanceOf(AuthenticationException.class);
+            remaining.set(Integer.MAX_VALUE);
+            var before = changed.verify(request);
+            var fresh = changed.candidates(before, "chat").getFirst();
+            // Plan selection, identity and policy checks pass. Publication occurs as cooldowns are applied.
+            remaining.set(3);
+            assertThatThrownBy(() -> changed.providerAccounts(before, fresh))
+                    .isInstanceOf(AuthenticationException.class);
+            assertThat(calls).hasValue(2);
         } finally {
             upstream.stop(0);
         }

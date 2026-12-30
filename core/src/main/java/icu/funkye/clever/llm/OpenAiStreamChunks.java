@@ -84,12 +84,12 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
         } else if (includeUsage && !ensemble && !azure && audio == null && !legacy()) {
             // On ordinary Chat SSE, wait for the provider marker before publishing one aggregate.
             // Retain only the projected counts. A cancellation cannot suppress settlement.
-            var chunk = transform(OpenAiChatJson.object(data));
+            var chunk = transform(OpenAiChatJson.eventObject(data));
             var reading = chunk.remove("usage");
             if (counts != null) finalUsage = reading;
             frame = chunk.path("choices").isEmpty() ? null : frame(OpenAiChatJson.JSON.writeValueAsBytes(chunk));
         } else {
-            frame = project(OpenAiChatJson.object(data));
+            frame = project(OpenAiChatJson.eventObject(data));
         }
         if (audio != null && frame != null) audio.frame(frame.length);
         return frame;

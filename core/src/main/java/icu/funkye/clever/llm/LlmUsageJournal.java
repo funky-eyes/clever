@@ -20,12 +20,15 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Reserve before dispatch. The completion path persists only the sealed accounting envelope.
  * Independent attempts retry until both idempotent JDBC operations have returned.
  */
 final class LlmUsageJournal implements AutoCloseable {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private static final Logger LOG = LoggerFactory.getLogger(LlmUsageJournal.class);
     private static final String PREFIX = "CLEVER_LLM_USAGE_JOURNAL_";
     private final LlmUsageJournalFiles files;
@@ -141,13 +144,16 @@ final class LlmUsageJournal implements AutoCloseable {
 
     boolean publish(LlmUsageEvent.AttemptCompleted event) {
         var sealed = new CompletableFuture<Boolean>();
-        synchronized (this) {
+        lock.lock();
+        try {
             if (closing) {
                 failed();
                 return false;
             }
             // Every submission already owns a slot, including during retries and shutdown.
             writes.add(new Submission(files.next(), LlmUsageEventCodec.Receipt.capture(event, estimates), sealed));
+        } finally {
+            lock.unlock();
         }
         try {
             return sealed.get(10, TimeUnit.SECONDS);
@@ -200,15 +206,25 @@ final class LlmUsageJournal implements AutoCloseable {
         }
     }
 
-    private synchronized void failed() {
-        if (++failedEntries == 1) LOG.warn("Usage journal delivery deferred. Retaining unacknowledged entries.");
-        health.failed();
-        metrics.llmUsageWriteFailed();
+    private void failed() {
+        lock.lock();
+        try {
+            if (++failedEntries == 1) LOG.warn("Usage journal delivery deferred. Retaining unacknowledged entries.");
+            health.failed();
+            metrics.llmUsageWriteFailed();
+        } finally {
+            lock.unlock();
+        }
     }
 
-    private synchronized void delivered(boolean recovered) {
-        if (recovered) failedEntries--;
-        if (failedEntries == 0) health.delivered();
+    private void delivered(boolean recovered) {
+        lock.lock();
+        try {
+            if (recovered) failedEntries--;
+            if (failedEntries == 0) health.delivered();
+        } finally {
+            lock.unlock();
+        }
     }
 
     private void deliver() {
@@ -268,8 +284,11 @@ final class LlmUsageJournal implements AutoCloseable {
 
     @Override
     public void close() {
-        synchronized (this) {
+        lock.lock();
+        try {
             closing = true;
+        } finally {
+            lock.unlock();
         }
         try {
             if (!worker.join(Duration.ofSeconds(2))) {

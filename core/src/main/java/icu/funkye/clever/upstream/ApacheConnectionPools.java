@@ -18,23 +18,34 @@ import org.apache.hc.core5.util.Timeout;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.Future;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Routes leases to isolated pools, using the shared client's connection initiator for every connection. */
 final class ApacheConnectionPools implements AsyncClientConnectionManager {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private final Set<AsyncClientConnectionManager> pools = new HashSet<>();
     private boolean closed;
 
-    synchronized void register(AsyncClientConnectionManager pool) {
-        if (closed) {
-            pool.close(CloseMode.IMMEDIATE);
-            throw new IllegalStateException("Apache HTTP runtime is closed");
+    void register(AsyncClientConnectionManager pool) {
+        lock.lock();
+        try {
+            if (closed) {
+                pool.close(CloseMode.IMMEDIATE);
+                throw new IllegalStateException("Apache HTTP runtime is closed");
+            }
+            pools.add(pool);
+        } finally {
+            lock.unlock();
         }
-        pools.add(pool);
     }
 
     void close(AsyncClientConnectionManager pool) {
-        synchronized (this) {
+        lock.lock();
+        try {
             if (!pools.remove(pool)) return;
+        } finally {
+            lock.unlock();
         }
         pool.close(CloseMode.IMMEDIATE);
     }
@@ -47,11 +58,14 @@ final class ApacheConnectionPools implements AsyncClientConnectionManager {
     @Override
     public void close(CloseMode mode) {
         Set<AsyncClientConnectionManager> remaining;
-        synchronized (this) {
+        lock.lock();
+        try {
             if (closed) return;
             closed = true;
             remaining = Set.copyOf(pools);
             pools.clear();
+        } finally {
+            lock.unlock();
         }
         remaining.forEach(pool -> pool.close(mode));
     }

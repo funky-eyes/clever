@@ -19,22 +19,30 @@ import java.util.Set;
 public final class JdbcLlmRouteSnapshot {
     public record Key(String tokenId, String teamId, String registration) {}
 
-    private final Map<Key, List<LlmRegistry.Route>> routes;
-    private final Map<Key, List<JdbcLlmRegistry.CapturedRoute>> credentials;
-    private final Map<Key, LlmRegistry.ChatPolicy> policies;
+    private record Owner(String token, String team) {}
+
+    private static final int MODEL_CHUNK = 256;
+
+    // Only grants vary by token. All route data is immutable and shared within this generation.
+    private final Map<Owner, Map<String, String>> grants;
+    private final Map<String, List<LlmRegistry.Route>> routes;
+    private final Map<String, List<JdbcLlmRegistry.CapturedRoute>> credentials;
+    private final Map<String, LlmRegistry.ChatPolicy> policies;
     private final Map<String, JdbcLlmProviderAccountStore.AccountState> accounts;
     private final Map<String, List<String>> registrations;
     private final Map<String, List<LlmCallerStore.PassthroughMount>> mounts;
     private final Map<LlmHealthStore.Target, HealthBinding> backgroundHealth;
 
     private JdbcLlmRouteSnapshot(
-            Map<Key, List<LlmRegistry.Route>> routes,
-            Map<Key, List<JdbcLlmRegistry.CapturedRoute>> credentials,
-            Map<Key, LlmRegistry.ChatPolicy> policies,
+            Map<Owner, Map<String, String>> grants,
+            Map<String, List<LlmRegistry.Route>> routes,
+            Map<String, List<JdbcLlmRegistry.CapturedRoute>> credentials,
+            Map<String, LlmRegistry.ChatPolicy> policies,
             Map<String, JdbcLlmProviderAccountStore.AccountState> accounts,
             Map<String, List<String>> registrations,
             Map<String, List<LlmCallerStore.PassthroughMount>> mounts,
             Map<LlmHealthStore.Target, HealthBinding> backgroundHealth) {
+        this.grants = Map.copyOf(grants);
         this.routes = Map.copyOf(routes);
         this.credentials = Map.copyOf(credentials);
         this.policies = Map.copyOf(policies);
@@ -44,56 +52,110 @@ public final class JdbcLlmRouteSnapshot {
         this.backgroundHealth = Map.copyOf(backgroundHealth);
     }
 
+    private record Registration(String id, String team, String name) {}
+
+    // Group by byte-exact identifiers, even if the database uses a case-insensitive collation.
+    // A typed array preserves arbitrary model IDs, including punctuation. Keep the joined token
+    // for the exact Java equality check used on all three databases.
+    private static final String ACTIVE_GRANTS =
+            """
+            FROM clever_llm_token_model g
+            JOIN clever_api_token t ON t.jti=g.token_id
+            WHERE t.revoked_at IS NULL AND t.suspended=FALSE AND t.expires_at>?
+            """;
+    private static final String GROUPED_GRANTS =
+            """
+            SELECT g.token_id COLLATE "C",g.team_id COLLATE "C",array_agg(g.model_id),t.jti COLLATE "C"
+            """
+                    + ACTIVE_GRANTS + " GROUP BY 1,2,4";
+    private static final String INDIVIDUAL_GRANTS = "SELECT g.token_id,g.team_id,g.model_id,t.jti " + ACTIVE_GRANTS;
+
+    private static void grant(
+            Map<String, Registration> byId, String team, String id, Map<String, String> aliases, Set<String> ids) {
+        var model = byId.get(id);
+        if (model == null || !model.team().equals(team)) return;
+        aliases.put(model.name(), model.id());
+        ids.add(model.id());
+    }
+
     static JdbcLlmRouteSnapshot load(Connection connection, JdbcLlmRegistry registry) throws SQLException {
         var registrations = new LinkedHashMap<String, List<String>>();
-        try (var statement =
-                        connection.prepareStatement("SELECT team_id,name FROM clever_llm_model ORDER BY team_id,name");
+        var byId = new java.util.HashMap<String, Registration>();
+        try (var statement = connection.prepareStatement("SELECT m.team_id,m.name,m.id,s.id FROM clever_llm_model m "
+                        + "LEFT JOIN clever_llm_scope s ON s.id=m.team_id ORDER BY m.team_id,m.name");
                 var rows = statement.executeQuery()) {
             while (rows.next()) {
+                String team = rows.getString(1);
+                String name = rows.getString(2);
                 registrations
-                        .computeIfAbsent(rows.getString(1), ignored -> new ArrayList<>())
-                        .add(rows.getString(2));
+                        .computeIfAbsent(team, ignored -> new ArrayList<>())
+                        .add(name);
+                // Keep the original exact scope check even on case-insensitive databases.
+                if (team.equals(rows.getString(4))) {
+                    var id = rows.getString(3);
+                    byId.put(id, new Registration(id, team, name));
+                }
             }
         }
         registrations.replaceAll((team, names) -> List.copyOf(names));
-        var mounts = new LinkedHashMap<String, List<LlmCallerStore.PassthroughMount>>();
-        for (var team : registrations.keySet()) mounts.put(team, JdbcLlmRegistry.passthroughMounts(connection, team));
-        var keys = new ArrayList<Key>();
-        try (var statement = connection.prepareStatement(
-                        """
-                SELECT g.token_id,g.team_id,m.name
-                FROM clever_llm_token_model g
-                JOIN clever_llm_model m ON m.id=g.model_id AND m.team_id=g.team_id
-                ORDER BY g.token_id,g.team_id,m.name
-                """);
-                var rows = statement.executeQuery()) {
-            while (rows.next()) {
-                keys.add(new Key(rows.getString(1), rows.getString(2), rows.getString(3)));
-            }
-        }
-        var routes = new LinkedHashMap<Key, List<LlmRegistry.Route>>();
-        var credentials = new LinkedHashMap<Key, List<JdbcLlmRegistry.CapturedRoute>>();
-        var policies = new LinkedHashMap<Key, LlmRegistry.ChatPolicy>();
-        var accounts = new LinkedHashMap<String, JdbcLlmProviderAccountStore.AccountState>();
-        for (var key : keys) {
-            var selected = JdbcLlmRegistry.loadRoutes(connection, key.tokenId(), key.teamId(), key.registration());
-            if (!selected.isEmpty()) {
-                var captured = new ArrayList<JdbcLlmRegistry.CapturedRoute>(selected.size());
-                for (var route : selected) {
-                    captured.add(registry.captureRoute(connection, route));
-                    if (!accounts.containsKey(route.providerId())) {
-                        var account = registry.captureAccounts(connection, route);
-                        if (account != null) accounts.put(route.providerId(), account);
+        var mounts = JdbcLlmRegistry.snapshotMounts(connection);
+        var grants = new LinkedHashMap<Owner, Map<String, String>>();
+        var ids = new java.util.LinkedHashSet<String>();
+        boolean grouped = "PostgreSQL".equals(connection.getMetaData().getDatabaseProductName());
+        try (var statement = connection.prepareStatement(grouped ? GROUPED_GRANTS : INDIVIDUAL_GRANTS)) {
+            statement.setLong(1, java.time.Instant.now().getEpochSecond());
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    var token = rows.getString(1);
+                    if (!token.equals(rows.getString(4))) continue;
+                    var team = rows.getString(2);
+                    var aliases = grants.computeIfAbsent(new Owner(token, team), ignored -> new LinkedHashMap<>());
+                    if (!grouped) {
+                        grant(byId, team, rows.getString(3), aliases, ids);
+                        continue;
+                    }
+                    var models = rows.getArray(3);
+                    try {
+                        for (var id : (String[]) models.getArray()) grant(byId, team, id, aliases, ids);
+                    } finally {
+                        models.free();
                     }
                 }
-                routes.put(key, List.copyOf(selected));
-                credentials.put(key, List.copyOf(captured));
-                policies.put(
-                        key,
-                        registry.chatPolicy(
-                                connection, key.teamId(), selected.getFirst().modelId()));
             }
         }
+        var routes = new LinkedHashMap<String, List<LlmRegistry.Route>>();
+        var credentials = new LinkedHashMap<String, List<JdbcLlmRegistry.CapturedRoute>>();
+        var policies = new LinkedHashMap<String, LlmRegistry.ChatPolicy>();
+        var accounts = new LinkedHashMap<String, JdbcLlmProviderAccountStore.AccountState>();
+        var providers = new java.util.HashSet<String>();
+        var models = List.copyOf(ids);
+        for (int start = 0; start < models.size(); start += MODEL_CHUNK) {
+            var targets = registry.snapshotTargets(
+                    connection, models.subList(start, Math.min(start + MODEL_CHUNK, models.size())));
+            policies.putAll(registry.snapshotPolicies(connection, targets));
+            var pending = new LinkedHashMap<String, LlmRegistry.Route>();
+            for (var entry : targets.entrySet()) {
+                var selected = entry.getValue().stream()
+                        .map(JdbcLlmRegistry.SnapshotTarget::route)
+                        .toList();
+                for (var route : selected) {
+                    if (LlmProviderAccountStore.supports(route.adapter()) && providers.add(route.providerId()))
+                        pending.put(route.providerId(), route);
+                }
+                routes.put(entry.getKey(), selected);
+                credentials.put(
+                        entry.getKey(),
+                        entry.getValue().stream()
+                                .map(JdbcLlmRegistry.SnapshotTarget::captured)
+                                .toList());
+            }
+            accounts.putAll(registry.captureAccountBatch(connection, pending));
+        }
+        grants.replaceAll((owner, names) -> {
+            names.values().removeIf(id -> !routes.containsKey(id));
+            return Map.copyOf(names);
+        });
+        grants.values().removeIf(Map::isEmpty);
         var backgroundHealth = new LinkedHashMap<LlmHealthStore.Target, HealthBinding>();
         for (var configured : JdbcLlmBackgroundHealth.configured(connection)) {
             for (var route : JdbcLlmRegistry.loadRoutes(connection, null, configured.team(), configured.alias())) {
@@ -106,7 +168,7 @@ public final class JdbcLlmRouteSnapshot {
             }
         }
         return new JdbcLlmRouteSnapshot(
-                routes, credentials, policies, accounts, registrations, mounts, backgroundHealth);
+                grants, routes, credentials, policies, accounts, registrations, mounts, backgroundHealth);
     }
 
     boolean sameData(JdbcLlmRouteSnapshot other) {
@@ -120,6 +182,7 @@ public final class JdbcLlmRouteSnapshot {
 
     private boolean sameData(JdbcLlmRouteSnapshot other, boolean includeCooldown) {
         if (other == null
+                || !grants.equals(other.grants)
                 || !routes.equals(other.routes)
                 || !registrations.equals(other.registrations)
                 || !mounts.equals(other.mounts)
@@ -195,13 +258,15 @@ public final class JdbcLlmRouteSnapshot {
         return Set.copyOf(changed);
     }
 
+    private Map<String, String> granted(String token, String team) {
+        return grants.getOrDefault(new Owner(token, team), Map.of());
+    }
+
     public List<LlmCallerStore.Alias> discover(String tokenId, String teamId) {
-        return routes.entrySet().stream()
-                .filter(entry -> entry.getKey().tokenId().equals(tokenId)
-                        && entry.getKey().teamId().equals(teamId)
-                        && !LlmWildcardAlias.wildcard(entry.getKey().registration()))
+        return granted(tokenId, teamId).entrySet().stream()
+                .filter(entry -> !LlmWildcardAlias.wildcard(entry.getKey()))
                 .map(entry -> {
-                    var route = entry.getValue().getFirst();
+                    var route = routes.get(entry.getValue()).getFirst();
                     return new LlmCallerStore.Alias(
                             route.modelId(),
                             route.registrationAlias(),
@@ -212,29 +277,23 @@ public final class JdbcLlmRouteSnapshot {
     }
 
     public LlmRegistry.Model model(String tokenId, String teamId, String modelId) {
-        for (var entry : routes.entrySet()) {
-            if (!entry.getKey().tokenId().equals(tokenId)
-                    || !entry.getKey().teamId().equals(teamId)) continue;
-            if (entry.getValue().getFirst().modelId().equals(modelId)) {
-                return credentials.get(entry.getKey()).getFirst().model();
-            }
-        }
-        return null;
+        var group = credentials.get(modelId);
+        if (group == null) return null;
+        var model = group.getFirst().model();
+        return modelId.equals(granted(tokenId, teamId).get(model.name())) ? model : null;
     }
 
     public LlmRegistry.ChatPolicy policy(String tokenId, String teamId, String registration) {
-        return policies.get(new Key(tokenId, teamId, registration));
+        var id = granted(tokenId, teamId).get(registration);
+        return id == null ? null : policies.get(id);
     }
 
     public LlmRegistry.ChatPolicy policyForRoute(LlmRegistry.Route route) {
-        for (var entry : routes.entrySet()) {
-            if (entry.getKey().teamId().equals(route.teamId())
-                    && entry.getKey().registration().equals(route.registrationAlias())
-                    && entry.getValue().stream()
-                            .anyMatch(candidate -> candidate.modelId().equals(route.modelId()))) {
-                return policies.get(entry.getKey());
-            }
-        }
+        var group = routes.get(route.modelId());
+        if (group != null
+                && group.getFirst().teamId().equals(route.teamId())
+                && group.getFirst().registrationAlias().equals(route.registrationAlias()))
+            return policies.get(route.modelId());
         throw new LlmRegistry.Conflict();
     }
 
@@ -287,7 +346,7 @@ public final class JdbcLlmRouteSnapshot {
 
     private JdbcLlmRegistry.CapturedRoute prepare(
             String tokenId, LlmRegistry.Route selected, LlmProviderAccountStore.Selection account, String memberId) {
-        var key = new Key(tokenId, selected.teamId(), selected.registrationAlias());
+        var key = granted(tokenId, selected.teamId()).get(selected.registrationAlias());
         var selectedRoutes = resolve(tokenId, selected.teamId(), selected.alias());
         int index = -1;
         for (int i = 0; i < selectedRoutes.size(); i++) {
@@ -303,7 +362,7 @@ public final class JdbcLlmRouteSnapshot {
                 break;
             }
         }
-        var captured = credentials.get(key);
+        var captured = key == null ? null : credentials.get(key);
         if (index < 0 || captured == null || index >= captured.size()) throw new LlmRegistry.Conflict();
         var saved = captured.get(index);
         String secret = saved.secret();
@@ -392,6 +451,7 @@ public final class JdbcLlmRouteSnapshot {
     }
 
     public List<LlmRegistry.Route> exact(String tokenId, String teamId, String registration) {
-        return routes.getOrDefault(new Key(tokenId, teamId, registration), List.of());
+        var id = granted(tokenId, teamId).get(registration);
+        return id == null ? List.of() : routes.get(id);
     }
 }

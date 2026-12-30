@@ -1116,7 +1116,7 @@ class LlmUsageContractTest {
             if (dialect != StandardDatabaseDialect.H2) {
                 LlmStreamUsageHttpTest.verifyExternal(db);
                 LlmUploadBillingTest.verify(db);
-                for (String mode : List.of("local", "database")) {
+                for (String mode : List.of("memory", "database")) {
                     for (String exclusion : List.of("false", "true"))
                         LlmEstimatedQuotaTest.exercise(
                                 db,

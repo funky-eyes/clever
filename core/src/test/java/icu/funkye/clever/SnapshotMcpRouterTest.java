@@ -18,6 +18,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class SnapshotMcpRouterTest {
     @Test
+    void rejectsAmbiguousMcpAuthorityModes() {
+        assertThatThrownBy(() -> ProductionSnapshotSettings.from(Map.of("CLEVER_MCP_AUTHORIZATION_MODE", "local")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> ProductionSnapshotSettings.from(
+                        Map.of("CLEVER_MCP_AUTHORIZATION_MODE", "memory", "CLEVER_SNAPSHOT_ENABLED", "false")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void extensionNotificationClassificationRequiresTheFullProtocolValidator() {
         var headers = Map.of(
                 "Content-Type", List.of("application/json"), "Accept", List.of("application/json, text/event-stream"));
@@ -104,10 +113,24 @@ class SnapshotMcpRouterTest {
         var defaults = ProductionSnapshotSettings.from(Map.of());
         assertThat(defaults.enabled()).isTrue();
         assertThat(defaults.explicit()).isFalse();
+        assertThat(defaults.delegation()).isEqualTo(ProductionSnapshotSettings.Delegation.MEMORY);
+        var memory = ProductionSnapshotSettings.from(Map.of(ProductionSnapshotSettings.AUTHORIZATION_MODE, "memory"));
+        assertThat(memory.explicit()).isTrue();
+        assertThat(memory.delegation()).isEqualTo(ProductionSnapshotSettings.Delegation.MEMORY);
+        var live = ProductionSnapshotSettings.from(Map.of(ProductionSnapshotSettings.AUTHORIZATION_MODE, "database"));
+        assertThat(live.delegation()).isEqualTo(ProductionSnapshotSettings.Delegation.DATABASE);
+        assertThat(new ProductionSnapshotSettings(
+                        live.enabled(),
+                        live.explicit(),
+                        live.maxStaleness(),
+                        live.refreshInterval(),
+                        live.outageMaxAge()))
+                .isEqualTo(live);
         assertThat(defaults.maxStaleness().toMillis()).isEqualTo(5000);
         var selected = ProductionSnapshotSettings.from(
                 Map.of("CLEVER_SNAPSHOT_ENABLED", "false", "CLEVER_SNAPSHOT_MAX_STALENESS_MS", "2000"));
         assertThat(selected.enabled()).isFalse();
+        assertThat(selected.delegation()).isEqualTo(ProductionSnapshotSettings.Delegation.DATABASE);
         assertThat(selected.explicit()).isTrue();
         assertThat(selected.maxStaleness().toMillis()).isEqualTo(2000);
         assertThat(selected.refreshInterval().toMillis()).isEqualTo(500);
@@ -398,6 +421,60 @@ class SnapshotMcpRouterTest {
         externalHeaders.put("authorization", List.of("Bearer external.oidc.token"));
         var externalRequest = new GatewayRequest("POST", "/mcp", "", externalHeaders, external.body(), null);
         assertThat(oidcRouter.handle(externalRequest).status()).isEqualTo(205);
+    }
+
+    @Test
+    void extensionNotificationKeepsSelectionFailuresAndDoesNotRetryThroughLegacy() throws Exception {
+        var jwt = new LocalJwtService(Optional.of("01234567890123456789012345678901"));
+        var request = notification(
+                        """
+                {"jsonrpc":"2.0","method":"notifications/progress","params":{}}
+                """,
+                        false,
+                        false)
+                .withHeaders(Map.of(
+                        "Content-Type", List.of("application/json"),
+                        "Accept", List.of("application/json, text/event-stream"),
+                        "Authorization", List.of("Bearer external.oidc.token")));
+        var rejected = new icu.funkye.clever.auth.AuthenticationException("invalid");
+        var source = SnapshotMcpRouter.bindPromptView(ignored -> {
+            throw new AssertionError("a failed selection must not be retried");
+        });
+        for (RuntimeException failure : List.of(
+                new SnapshotMcpRouter.AuthenticationRejected(rejected),
+                new icu.funkye.clever.routing.Router.McpHttpAuthenticationRejected(),
+                new BoundedSnapshot.SnapshotUnavailableException())) {
+            var router = new SnapshotMcpRouter(
+                    req -> {
+                        assertThatThrownBy(() -> source.current(req))
+                                .isSameAs(
+                                        failure instanceof SnapshotMcpRouter.AuthenticationRejected
+                                                ? rejected
+                                                : failure);
+                        return GatewayResponse.empty(
+                                failure instanceof SnapshotMcpRouter.AuthenticationRejected ? 401 : 503);
+                    },
+                    ignored -> {
+                        throw new AssertionError("legacy");
+                    },
+                    jwt,
+                    true,
+                    Optional.empty(),
+                    () -> true,
+                    () -> true,
+                    false,
+                    ignored -> false,
+                    ignored -> {
+                        throw failure;
+                    },
+                    source,
+                    ignored -> false,
+                    ignored -> false,
+                    ignored -> true);
+            assertThat(router.handle(request).status())
+                    .isEqualTo(failure instanceof BoundedSnapshot.SnapshotUnavailableException ? 503 : 401);
+        }
+        assertThatThrownBy(() -> source.current(request)).isInstanceOf(AssertionError.class);
     }
 
     private static GatewayRequest notification(String body, boolean methodHeader, boolean direct) {

@@ -139,9 +139,9 @@ class McpNotificationPluginCrossDatabaseTest {
                             original.mcpAppsPolicy(),
                             original.appBridgeCleanup(),
                             original.appBridgeSessionService());
-                    try (var netty = new NettyHttp1TestServer(
-                            ApplicationRoutes.create(core, identity, gateway, plugins, lifecycle)
-                                    .router())) {
+                    try (var netty = new NettyHttp1TestServer(ApplicationRoutesSnapshotTest.refreshProbeRoutes(
+                                    core, identity, gateway, plugins, lifecycle)
+                            .router())) {
                         ApplicationRoutesSnapshotTest.awaitRefreshes(driver, 4);
                         assertNotifications(netty, credential, serverId, driver);
                         assertThat(calls).hasValue(2);

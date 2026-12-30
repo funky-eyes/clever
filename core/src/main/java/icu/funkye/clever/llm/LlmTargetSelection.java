@@ -9,10 +9,15 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 
 /** Orders targets after protocol eligibility and before the per-attempt registry and quota gates. */
 final class LlmTargetSelection {
+    private final ReentrantLock lock = new ReentrantLock();
+
     static final String SESSION_HEADER = "X-Clever-Session-ID";
     private static final Pattern SESSION_ID = Pattern.compile("[A-Za-z0-9._~-]{1,128}");
     private static final int MAX_SCHEDULES = 4096;
@@ -21,12 +26,34 @@ final class LlmTargetSelection {
 
     private record Member(String providerId, int weight) {}
 
-    private record Pool(String modelId, long version, List<Member> members) {}
+    private record Pool(String modelId, long version, List<Member> members, int total, int hash) {
+        boolean matches(List<Route> routes) {
+            var first = routes.getFirst();
+            if (version != first.modelVersion()
+                    || !Objects.equals(modelId, first.modelId())
+                    || members.size() != routes.size()) return false;
+            for (int i = 0; i < members.size(); i++) {
+                var member = members.get(i);
+                var route = routes.get(i);
+                if (member.weight() != route.weight() || !Objects.equals(member.providerId(), route.providerId()))
+                    return false;
+            }
+            return true;
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+    }
 
     private record ScoredRoute(Route route, double score) {}
 
     // Round-robin state belongs to one replica and one versioned set of compatible targets.
     private final LinkedHashMap<Pool, int[]> scores = new LinkedHashMap<>(16, 0.75f, true);
+
+    // Only immutable keys, never routes or scores. Collisions and concurrent replacements just cost a key rebuild.
+    private final AtomicReferenceArray<Pool> recentPools = new AtomicReferenceArray<>(1024);
 
     List<Route> order(List<Route> routes, String callerId, List<String> sessionHeaders) {
         return order(routes, callerId, sessionHeaders, Map.of(), 0, 0);
@@ -41,9 +68,20 @@ final class LlmTargetSelection {
             long output) {
         if (routes.isEmpty()) return routes;
         var strategy = routes.getFirst().strategy();
-        if (strategy == RoutingStrategy.FAILOVER)
-            return routes.stream().sorted(TIER_ORDER).toList();
         if (strategy.usesSignals()) return scored(routes, signals, input, output);
+        int tierId = routes.getFirst().priorityTier();
+        boolean singleTier = true;
+        for (var route : routes) {
+            if (route.priorityTier() != tierId) {
+                singleTier = false;
+                break;
+            }
+        }
+        if (strategy == RoutingStrategy.FAILOVER)
+            return singleTier
+                    ? List.copyOf(routes)
+                    : routes.stream().sorted(TIER_ORDER).toList();
+        if (singleTier) return orderTier(List.copyOf(routes), strategy, callerId, sessionHeaders);
         var tiers = new java.util.TreeMap<Integer, List<Route>>(Comparator.reverseOrder());
         for (var route : routes)
             tiers.computeIfAbsent(route.priorityTier(), ignored -> new ArrayList<>())
@@ -134,26 +172,46 @@ final class LlmTargetSelection {
                 "Least-cost routing needs comparable current target prices.");
     }
 
-    private synchronized int weightedRoundRobin(List<Route> routes) {
+    private Pool pool(List<Route> routes) {
         var first = routes.getFirst();
-        var pool = new Pool(
-                first.modelId(),
-                first.modelVersion(),
-                routes.stream()
-                        .map(route -> new Member(route.providerId(), route.weight()))
-                        .toList());
-        var current = scores.computeIfAbsent(pool, ignored -> new int[routes.size()]);
-        if (scores.size() > MAX_SCHEDULES) scores.pollFirstEntry();
-        int selected = 0;
+        int modelHash = Objects.hashCode(first.modelId());
+        int slot = Math.floorMod(31 * modelHash + Objects.hashCode(first.providerId()), recentPools.length());
+        var cached = recentPools.get(slot);
+        if (cached != null && cached.matches(routes)) return cached;
+        var members = new Member[routes.size()];
         int total = 0;
         for (int i = 0; i < routes.size(); i++) {
-            int weight = routes.get(i).weight();
-            total += weight;
-            current[i] += weight;
-            if (current[i] > current[selected]) selected = i;
+            var route = routes.get(i);
+            members[i] = new Member(route.providerId(), route.weight());
+            total += route.weight();
         }
-        current[selected] -= total;
-        return selected;
+        var snapshot = List.of(members);
+        int hash = 31 * (31 * modelHash + Long.hashCode(first.modelVersion())) + snapshot.hashCode();
+        var pool = new Pool(first.modelId(), first.modelVersion(), snapshot, total, hash);
+        recentPools.set(slot, pool);
+        return pool;
+    }
+
+    private int weightedRoundRobin(List<Route> routes) {
+        var pool = pool(routes);
+        lock.lock();
+        try {
+            var current = scores.get(pool);
+            if (current == null) {
+                current = new int[routes.size()];
+                scores.put(pool, current);
+                if (scores.size() > MAX_SCHEDULES) scores.pollFirstEntry();
+            }
+            int selected = 0;
+            for (int i = 0; i < current.length; i++) {
+                current[i] += pool.members().get(i).weight();
+                if (current[i] > current[selected]) selected = i;
+            }
+            current[selected] -= pool.total();
+            return selected;
+        } finally {
+            lock.unlock();
+        }
     }
 
     private static List<Route> rendezvous(List<Route> routes, String callerId, String sessionId) {

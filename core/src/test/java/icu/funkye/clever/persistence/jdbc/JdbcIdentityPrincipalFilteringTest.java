@@ -3,16 +3,22 @@ package icu.funkye.clever.persistence.jdbc;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.ApiTokenStore;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
+import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.RoleCatalog;
 import icu.funkye.clever.auth.SessionTokenService;
+import icu.funkye.clever.auth.SessionTokenStore;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.security.SecretCipher;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -204,6 +210,181 @@ class JdbcIdentityPrincipalFilteringTest {
     }
 
     @Test
+    void delegatedCallerRechecksTokenAndOwnerInOneStatementEveryTime() throws Exception {
+        var f = fixture(false);
+        var owner = f.store.createUser("creator", null, null, "hash", true, List.of());
+        addTeam(f, owner.id(), "delegated");
+        f.store.assignRole(owner.id(), "team_admin", RoleCatalog.Scope.TEAM, "delegated");
+        var token = delegatedToken(f, owner.id(), Set.of("delegated"), false);
+        var jwt = new LocalJwtService(Optional.of("delegated-current-test-key-at-least-32-characters"));
+        var request = delegatedRequest(jwt, token);
+        var snapshot = new JdbcAuthenticationSnapshotLoader(f.ds).load();
+        var metrics = new PlatformRuntimeMetrics();
+        var h2 = (JdbcDataSource) f.ds;
+        var config = h2Config(h2);
+        try (var backend = new JdbcStorageBackend(config, SecretCipher.fromBase64(Optional.empty()), metrics);
+                var connection = f.ds.getConnection();
+                var query = connection.createStatement()) {
+            var auth = liveAuth(backend, jwt);
+            query.execute("SET QUERY_STATISTICS TRUE");
+            var caller = auth.verifyApiCallerSnapshot(request, () -> snapshot);
+            for (int i = 1; i < 16; i++) assertThat(caller.current()).isEqualTo(token);
+            assertBoundedPrincipalReads(query, 16, 16);
+            assertThat(metrics.prometheus().lines().toList())
+                    .contains(
+                            "clever_jdbc_connection_acquires_total{outcome=\"success\"} 16",
+                            "clever_jdbc_statements_total{operation=\"select\",outcome=\"success\"} 16");
+
+            // The caller and snapshot stay unchanged while a separate connection commits revocations.
+            connection.setAutoCommit(false);
+            assertThat(query.executeUpdate("UPDATE clever_user SET enabled=FALSE"))
+                    .isOne();
+            assertThat(caller.current()).isEqualTo(token);
+            connection.commit();
+            assertThatThrownBy(caller::current)
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessage("Authenticated user is disabled");
+            assertThat(query.executeUpdate("UPDATE clever_api_token SET suspended=TRUE"))
+                    .isOne();
+            connection.commit();
+            assertThatThrownBy(caller::current)
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessage("API token suspended");
+            assertThat(query.executeUpdate("UPDATE clever_user SET enabled=TRUE"))
+                    .isOne();
+            assertThat(query.executeUpdate("UPDATE clever_api_token SET suspended=FALSE"))
+                    .isOne();
+            connection.commit();
+            assertThat(caller.current()).isEqualTo(token);
+            assertThat(new JdbcApiTokenStore(f.ds).revoke(token.jti(), owner.id(), false, token.issuedAt() + 1))
+                    .isTrue();
+            assertThatThrownBy(caller::current)
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessage("API token revoked or expired");
+        }
+    }
+
+    private static CleverConfig h2Config(JdbcDataSource h2) throws Exception {
+        return JdbcLlmCompositeSnapshotCrossDatabaseTest.config(h2.getURL(), h2.getUser(), "", "h2");
+    }
+
+    @Test
+    void staleDelegationCannotSurviveChangedClaimsMissingRecordsOrAStoreFailure() throws Exception {
+        var f = fixture(true);
+        var owner = f.store.createUser("creator", null, null, "hash", true, List.of());
+        var token = delegatedToken(f, owner.id(), Set.of("one"), true);
+        var jwt = new LocalJwtService(Optional.of("delegated-current-test-key-at-least-32-characters"));
+        var snapshot = new JdbcAuthenticationSnapshotLoader(f.ds).load();
+        var config = h2Config((JdbcDataSource) f.ds);
+        AuthService.ApiCaller caller;
+        try (var backend = new JdbcStorageBackend(config, SecretCipher.fromBase64(Optional.empty()));
+                var connection = f.ds.getConnection();
+                var query = connection.createStatement()) {
+            caller = liveAuth(backend, jwt).verifyApiCallerSnapshot(delegatedRequest(jwt, token), () -> snapshot);
+            // The name is absent from the JWT but must still equal the verified snapshot record.
+            assertThat(query.executeUpdate("UPDATE clever_api_token SET name='renamed'"))
+                    .isOne();
+            assertThatThrownBy(caller::current)
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessage("API token changed since the authorization snapshot");
+            assertThat(query.executeUpdate("UPDATE clever_api_token SET name='delegation',teams_json='[\"two\"]'"))
+                    .isOne();
+            assertThatThrownBy(caller::current)
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessage("API token claims do not match the authoritative catalog");
+            assertThat(query.executeUpdate("UPDATE clever_api_token SET teams_json='[\"one\"]'"))
+                    .isOne();
+            assertThat(query.executeUpdate("UPDATE clever_user SET is_admin=FALSE"))
+                    .isOne();
+            assertThatThrownBy(caller::current)
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessage("API token owner is no longer a platform administrator");
+            assertThat(query.executeUpdate("DELETE FROM clever_user")).isOne();
+            assertThatThrownBy(caller::current)
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessage("Authenticated user no longer exists");
+            assertThat(query.executeUpdate("DELETE FROM clever_api_token")).isOne();
+            assertThatThrownBy(caller::current)
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessage("Unknown API token");
+        }
+        assertThatThrownBy(caller::current)
+                .isInstanceOf(AuthenticationStoreUnavailableException.class)
+                .hasMessage("API token catalog unavailable");
+    }
+
+    @Test
+    void separateAuthoritiesAndOtherTeamScopesRetainTheLiveChecks() throws Exception {
+        var f = fixture(false);
+        var other = fixture(false);
+        var owner = f.store.createUser("creator", null, null, "hash", true, List.of());
+        var jwt = new LocalJwtService(Optional.of("delegated-current-test-key-at-least-32-characters"));
+        var config = h2Config((JdbcDataSource) f.ds);
+        try (var backend = new JdbcStorageBackend(config, SecretCipher.fromBase64(Optional.empty()))) {
+            var auth = liveAuth(backend, jwt);
+            var separate = new AuthService(
+                    config,
+                    jwt,
+                    backend.stores().require(ApiTokenStore.class),
+                    other.store,
+                    new SessionTokenService(backend.stores().require(SessionTokenStore.class)));
+            var tokens = new JdbcApiTokenStore(f.ds);
+            for (Set<String> teams : java.util.Arrays.asList(null, Set.<String>of(), Set.of("a", "b"), Set.of("a"))) {
+                var token = delegatedToken(f, owner.id(), teams, true);
+                var request = delegatedRequest(jwt, token);
+                var snapshot = new JdbcAuthenticationSnapshotLoader(f.ds).load();
+                var caller = auth.verifyApiCallerSnapshot(request, () -> snapshot);
+                assertThat(caller.current()).isEqualTo(token);
+                assertThatThrownBy(() -> separate.verifyApiCallerSnapshot(request, () -> snapshot))
+                        .isInstanceOf(AuthenticationException.class)
+                        .hasMessage("Authenticated user no longer exists");
+                assertThat(tokens.revoke(token.jti(), owner.id(), false, token.issuedAt() + 1))
+                        .isTrue();
+                assertThatThrownBy(caller::current)
+                        .isInstanceOf(AuthenticationException.class)
+                        .hasMessage("API token revoked or expired");
+                deleteById(f.ds, "DELETE FROM clever_api_token WHERE jti=?", token.jti());
+            }
+        }
+    }
+
+    private static AuthService liveAuth(JdbcStorageBackend backend, LocalJwtService jwt) {
+        var stores = backend.stores();
+        return new AuthService(
+                CleverConfig.fromSystem(),
+                jwt,
+                stores.require(ApiTokenStore.class),
+                stores.require(IdentityStore.class),
+                new SessionTokenService(stores.require(SessionTokenStore.class)));
+    }
+
+    private static ApiTokenRecord delegatedToken(Fixture f, String owner, Set<String> teams, boolean admin)
+            throws Exception {
+        long now = Instant.now().getEpochSecond();
+        return new JdbcApiTokenStore(f.ds)
+                .create(new ApiTokenRecord(
+                        UUID.randomUUID().toString(),
+                        owner,
+                        "delegation",
+                        Set.of("llm.invoke"),
+                        teams,
+                        admin,
+                        now,
+                        now + 3600,
+                        null));
+    }
+
+    private static GatewayRequest delegatedRequest(LocalJwtService jwt, ApiTokenRecord token) {
+        return new GatewayRequest(
+                "POST",
+                "/v1/chat/completions",
+                null,
+                Map.of("authorization", List.of("Bearer " + jwt.issueApiToken(token))),
+                new byte[0],
+                null);
+    }
+
+    @Test
     void narrowedAdministratorReadsOnlyGlobalGrantsEvenWhenItCreatedEveryTeam() throws Exception {
         var f = fixture(false);
         var admin = f.store.createUser("creator", null, null, "hash", true, List.of());
@@ -314,7 +495,7 @@ class JdbcIdentityPrincipalFilteringTest {
         var f = fixture(true);
         var h2 = (JdbcDataSource) f.ds();
         try (var broken = badCredentialsPool(h2.getURL(), h2.getUser(), "wrong-password")) {
-            verifyDelegationAndFiltering(f.ds(), f.store(), broken, true);
+            verifyDelegationAndFiltering(f.ds(), f.store(), broken, true, h2Config(h2));
         }
     }
 
@@ -336,7 +517,9 @@ class JdbcIdentityPrincipalFilteringTest {
             new JdbcSchemaMigrator(ds, dialect).migrate();
             var identities = new JdbcIdentityStore(ds);
             identities.ensureBuiltInRoles();
-            verifyDelegationAndFiltering(ds, identities, broken, dialect == StandardDatabaseDialect.MYSQL);
+            var managed = JdbcLlmCompositeSnapshotCrossDatabaseTest.config(
+                    url, config.getUsername(), config.getPassword(), dialect.id());
+            verifyDelegationAndFiltering(ds, identities, broken, dialect == StandardDatabaseDialect.MYSQL, managed);
         }
     }
 
@@ -353,7 +536,12 @@ class JdbcIdentityPrincipalFilteringTest {
     }
 
     private static void verifyDelegationAndFiltering(
-            DataSource ds, JdbcIdentityStore identities, DataSource broken, boolean caseInsensitive) throws Exception {
+            DataSource ds,
+            JdbcIdentityStore identities,
+            DataSource broken,
+            boolean caseInsensitive,
+            CleverConfig config)
+            throws Exception {
         var f = new Fixture(ds, identities);
         String suffix = UUID.randomUUID().toString().substring(0, 12);
         String userId = null;
@@ -361,7 +549,8 @@ class JdbcIdentityPrincipalFilteringTest {
         String tokenId = null;
         List<String> createdTeams = new ArrayList<>();
         Throwable primaryFailure = null;
-        try {
+        var metrics = new PlatformRuntimeMetrics();
+        try (var backend = new JdbcStorageBackend(config, SecretCipher.fromBase64(Optional.empty()), metrics)) {
             userId = identities
                     .createUser("filter-user-" + suffix, null, null, "hash", false, List.of())
                     .id();
@@ -497,6 +686,13 @@ class JdbcIdentityPrincipalFilteringTest {
                     new SessionTokenService(new JdbcSessionTokenStore(ds)));
             var caller = auth.verifyApiCallerSnapshot(request, () -> snapshot);
             assertThat(caller.current()).isEqualTo(token);
+            // Keep the independent, unmanaged JDBC caller as the compatibility control.
+            var managed = liveAuth(backend, jwt).verifyApiCallerSnapshot(request, () -> snapshot);
+            assertThat(managed.current()).isEqualTo(token);
+            assertThat(metrics.prometheus().lines().toList())
+                    .contains(
+                            "clever_jdbc_connection_acquires_total{outcome=\"success\"} 2",
+                            "clever_jdbc_statements_total{operation=\"select\",outcome=\"success\"} 2");
             var authWithBrokenIdentityStore = new AuthService(
                     CleverConfig.fromSystem(),
                     jwt,
@@ -509,15 +705,27 @@ class JdbcIdentityPrincipalFilteringTest {
             try (var c = ds.getConnection();
                     var ps = c.prepareStatement(
                             "DELETE FROM clever_user_role WHERE user_id=? AND role_name=? AND scope_type=? AND scope_id=?")) {
+                c.setAutoCommit(false);
                 ps.setString(1, userId);
                 ps.setString(2, "developer");
                 ps.setString(3, "TEAM");
                 ps.setString(4, teamA);
                 assertThat(ps.executeUpdate()).isEqualTo(1);
+                assertThat(managed.current()).isEqualTo(token);
+                c.commit();
             }
             assertThatThrownBy(caller::current).isInstanceOf(AuthenticationException.class);
+            assertThatThrownBy(managed::current)
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessage("API token delegated permissions have been revoked");
+            String caseVariant = insertRole(f, userId, "developer", "TEAM", teamA.toUpperCase(Locale.ROOT));
+            assertThatThrownBy(managed::current)
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessage("API token delegated permissions have been revoked");
+            deleteById(ds, "DELETE FROM clever_user_role WHERE id=?", caseVariant);
             identities.assignRole(userId, "developer", RoleCatalog.Scope.TEAM, teamA);
             assertThat(caller.current()).isEqualTo(token);
+            assertThat(managed.current()).isEqualTo(token);
             try (var c = ds.getConnection();
                     var ps = c.prepareStatement("DELETE FROM clever_team_member WHERE user_id=? AND team_id=?")) {
                 ps.setString(1, userId);
@@ -525,8 +733,12 @@ class JdbcIdentityPrincipalFilteringTest {
                 assertThat(ps.executeUpdate()).isEqualTo(1);
             }
             assertThatThrownBy(caller::current).isInstanceOf(AuthenticationException.class);
+            assertThatThrownBy(managed::current)
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessage("API token team membership has been revoked");
             insertMembership(ds, userId, teamA);
             assertThat(caller.current()).isEqualTo(token);
+            assertThat(managed.current()).isEqualTo(token);
             try (var c = ds.getConnection();
                     var ps = c.prepareStatement("UPDATE clever_user SET enabled=? WHERE id=?")) {
                 ps.setBoolean(1, false);
@@ -534,6 +746,13 @@ class JdbcIdentityPrincipalFilteringTest {
                 assertThat(ps.executeUpdate()).isEqualTo(1);
             }
             assertThatThrownBy(caller::current).isInstanceOf(AuthenticationException.class);
+            assertThatThrownBy(managed::current)
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessage("Authenticated user is disabled");
+            assertThat(tokens.revoke(tokenId, userId, false, now + 1)).isTrue();
+            assertThatThrownBy(managed::current)
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessage("API token revoked or expired");
         } catch (Exception | Error e) {
             primaryFailure = e;
             throw e;

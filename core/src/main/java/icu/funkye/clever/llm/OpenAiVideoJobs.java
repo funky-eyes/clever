@@ -135,17 +135,8 @@ final class OpenAiVideoJobs {
                         request.requestAborted(),
                         () -> callers.recheck(caller, route))
                 .videoInput(submit.prompt());
-        var observation = new LlmRoutingSignal.Attempt(
-                        LlmRoutingSignal.Kind.VIDEO,
-                        route.providerVersion(),
-                        timeout.toMillis() + 1000L,
-                        null,
-                        false,
-                        callers.snapshotPricing(caller, route),
-                        callers.hasLlmSnapshot(caller))
-                .withQuotas(callers.snapshotQuotas(caller))
-                .withBudgets(callers.snapshotBudgets(caller))
-                .withAttribution(caller.attribution());
+        var observation = callers.routingAttempt(
+                caller, route, LlmRoutingSignal.Kind.VIDEO, timeout.toMillis() + 1000L, false, null);
         String id = "video_" + UUID.randomUUID().toString().replace("-", "");
         long now = Instant.now().getEpochSecond();
         var prior = OpenAiVideoWire.initial(submit, id, now, now + handleTtl);

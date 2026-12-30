@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Receipts owned by one ordinary inference loop. No cross-request lookup by ID. */
 final class LlmRequestQuota {
@@ -55,6 +56,8 @@ final class LlmRequestQuota {
     }
 
     final class Ticket {
+        private final ReentrantLock lock = new ReentrantLock();
+
         private final LlmUsageStore.Key root;
         private final LlmUsageStore.Key key;
         private boolean consumed;
@@ -64,16 +67,26 @@ final class LlmRequestQuota {
             this.key = key;
         }
 
-        synchronized Claim claim(LlmUsageStore.Key actual) {
-            if (consumed) return null;
-            consumed = true;
-            // Consume even a mismatched handoff. Unrecognized attempts pay normally.
-            if (Thread.currentThread() != owner || key != actual || latest != this) return null;
-            return new Claim(root, key.attempt());
+        Claim claim(LlmUsageStore.Key actual) {
+            lock.lock();
+            try {
+                if (consumed) return null;
+                consumed = true;
+                // Consume even a mismatched handoff. Unrecognized attempts pay normally.
+                if (Thread.currentThread() != owner || key != actual || latest != this) return null;
+                return new Claim(root, key.attempt());
+            } finally {
+                lock.unlock();
+            }
         }
 
-        synchronized void discard() {
-            consumed = true;
+        void discard() {
+            lock.lock();
+            try {
+                consumed = true;
+            } finally {
+                lock.unlock();
+            }
         }
     }
 

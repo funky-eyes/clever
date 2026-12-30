@@ -404,6 +404,37 @@ class LlmProtocolMatrixHttpTest {
     private volatile String messageReply = MESSAGE_REPLY;
 
     @Test
+    void largeConversationRejectsBrokenBodiesBeforeDispatchAndPreservesTheNextReceipt() throws Exception {
+        exercise((gateway, token, usage, team) -> {
+            for (String path : List.of(CHAT_PATH, MESSAGES)) {
+                String alias = path.equals(CHAT_PATH) ? "chat" : "claude";
+                String content = "abc 你好 🐳 ".repeat(2300);
+                String body =
+                        """
+                        {"model":"%s","max_tokens":64,"messages":[{"role":"user","content":"%s"}]}
+                        """
+                                .formatted(alias, content);
+                var broken = body.getBytes(StandardCharsets.UTF_8);
+                broken[broken.length - 9] = (byte) 0xff;
+                assertThat(gateway.postBytes(path, token, "application/json", broken)
+                                .statusCode())
+                        .isEqualTo(400);
+                for (String invalid : List.of(body + "{}", body.replace("\"role\":", "\"role\":\"user\",\"role\":"))) {
+                    assertThat(gateway.post(path, token, invalid).statusCode()).isEqualTo(400);
+                }
+                assertThat(calls).isEmpty();
+                var response = gateway.post(path, token, body);
+                assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+                assertThat(calls).hasSize(1);
+                var sent = calls.removeFirst();
+                assertThat(sent.path()).isEqualTo(path);
+                assertThat(sent.body().at("/messages/0/content").textValue()).isEqualTo(content);
+                assertReceipt(usage, team, response, alias);
+            }
+        });
+    }
+
+    @Test
     void nativeCountsOnlyAcceptAbsentOrNullErrorsAndNeverRecordTokens() throws Exception {
         record Reply(String json, Integer expected) {}
         var replies = new java.util.ArrayList<>(List.of(

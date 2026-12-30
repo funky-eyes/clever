@@ -8,6 +8,8 @@ import icu.funkye.clever.persistence.jdbc.JdbcAuthenticationSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.Router;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 
@@ -26,6 +28,56 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpSnapshotAuthenticationTest {
+    @Test
+    void selectionSharesOnlyTheMatchingSignatureAndRestoresItAfterNestedFailure() throws Exception {
+        var jwt = new LocalJwtService(Optional.of("snapshot-binding-jwt-test-secret-at-least-32-characters"));
+        AuthService auth = new AuthService(
+                CleverConfig.fromSystem(),
+                jwt,
+                failing(ApiTokenStore.class),
+                failing(IdentityStore.class),
+                new SessionTokenService(failing(SessionTokenStore.class)));
+        var count = new java.util.concurrent.atomic.AtomicInteger();
+        DataPlaneAuthenticationSnapshot snapshot = (claims, time, configured) -> {
+            count.incrementAndGet();
+            return Principal.bootstrap();
+        };
+        long now = Instant.now().getEpochSecond();
+        var request = bearer(jwt.issueSessionToken("test-user", null, now, now + 60));
+        var verified = auth.authenticateMcpSnapshot(request, snapshot, null).verified();
+        Object generation = new Object();
+        var router = new Router();
+        router.configureMcpHttpSnapshot((req, rejected) -> req == request
+                ? Router.McpHttpSelection.forTool(
+                        new Router.McpHttpSnapshot(generation, () -> generation), Router.McpMessageKind.OTHER, verified)
+                : new Router.McpHttpSelection(null, Router.McpMessageKind.DIRECT_LEGACY));
+        assertThat(Router.verifiedMcpCredential(generation)).isNull();
+        router.withMcpHttpSnapshot(request, null, () -> {
+            assertThat(Router.verifiedMcpCredential(new Object())).isNull();
+            var proof = Router.verifiedMcpCredential(generation);
+            assertThat(proof).isSameAs(verified);
+            assertThat(auth.authenticateMcpSnapshot(request, snapshot, proof).verified())
+                    .isSameAs(proof);
+            assertThat(count).hasValue(2);
+            var changed = bearer("different.invalid.token");
+            assertThatThrownBy(() -> auth.authenticateMcpSnapshot(changed, snapshot, proof))
+                    .isInstanceOf(AuthenticationException.class);
+            assertThatThrownBy(() -> router.withMcpHttpSnapshot(changed, null, () -> {
+                        assertThat(Router.verifiedMcpCredential(generation)).isNull();
+                        throw new IllegalStateException("nested");
+                    }))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("nested");
+            assertThat(Router.verifiedMcpCredential(generation)).isSameAs(proof);
+            var inherited = new AtomicBoolean();
+            Thread.startVirtualThread(() -> inherited.set(Router.verifiedMcpCredential(generation) != null))
+                    .join();
+            assertThat(inherited).isFalse();
+            return GatewayResponse.empty(204);
+        });
+        assertThat(Router.verifiedMcpCredential(generation)).isNull();
+    }
+
     @Test
     void verifiedRequestCredentialExpiresEvenWhenSnapshotWouldAcceptIt() throws Exception {
         var jwt = new LocalJwtService(Optional.of("snapshot-expiry-jwt-test-secret-at-least-32-characters"));

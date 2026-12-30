@@ -18,6 +18,7 @@ import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -47,10 +48,39 @@ class LlmAsyncUsageStoreTest {
                 assertThat(store.beginCount(key, "caller", model, System.currentTimeMillis(), 60000))
                         .isTrue();
                 boolean synchronous = "database".equals(RuntimeSettings.getenv("CLEVER_LLM_ACCOUNTING_MODE"));
+                assertThat(store.usesSnapshotDelegation()).isEqualTo(!synchronous);
                 assertThat(durable.aggregate(team, null, null).pending()).isEqualTo(synchronous ? 1 : 0);
                 assertThat(store.finish(key, SUCCESS, null, 100, null)).isTrue();
             }
             assertThat(durable.aggregate(team, null, null).succeeded()).isOne();
+        }
+    }
+
+    @Test
+    void storeSettingsRejectRemovedLocalBeforeOpeningTheJournal() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (var db = new HikariDataSource(config)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var durable = new JdbcLlmUsageStore(db);
+            var metrics = PlatformRuntimeMetrics.disabled();
+            try (var prices = new LlmPriceSnapshot(durable);
+                    var queue = new LlmUsageWriteQueue(metrics)) {
+                var gateway = LlmSnapshotCallerTest.config(config.getJdbcUrl());
+                assertThatThrownBy(() -> {
+                            try (var ignored = LlmAsyncUsageStore.fromSettings(
+                                    durable,
+                                    queue,
+                                    prices,
+                                    gateway,
+                                    metrics,
+                                    Map.of("CLEVER_LLM_ACCOUNTING_MODE", "local"))) {}
+                        })
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("memory")
+                        .hasMessageContaining("database");
+            }
         }
     }
 

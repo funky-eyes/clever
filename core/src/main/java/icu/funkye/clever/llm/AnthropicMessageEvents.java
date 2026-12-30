@@ -62,7 +62,7 @@ final class AnthropicMessageEvents implements AnthropicOutputEvents {
 
     @Override
     public byte[] project(byte[] data) {
-        var event = OpenAiChatJson.object(data);
+        var event = OpenAiChatJson.eventObject(data);
         if (event == null || terminal != null || !event.path("type").isTextual()) throw Failure.provider();
         String type = event.path("type").textValue();
         if (event.hasNonNull("error") && !"error".equals(type)) throw Failure.provider();

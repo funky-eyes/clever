@@ -450,6 +450,27 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
         return current.platform() ? new AccountState(current, cipher) : null;
     }
 
+    /** One account query for the distinct providers in a bounded model batch. */
+    static Map<String, AccountState> captureBatch(
+            Connection c, Map<String, LlmRegistry.Route> providers, SecretCipher cipher) throws SQLException {
+        if (providers.isEmpty()) return Map.of();
+        var accounts = new HashMap<String, AccountState>();
+        String query = "SELECT " + snapshotColumns(c) + " FROM clever_llm_provider p" + SNAPSHOT_JOINS
+                + " WHERE p.id IN (" + String.join(",", java.util.Collections.nCopies(providers.size(), "?")) + ")";
+        try (var s = JdbcLlmRegistry.prepare(c, query, providers.keySet().toArray());
+                var r = s.executeQuery()) {
+            var remaining = new HashMap<>(providers);
+            while (r.next()) {
+                var current = readSnapshot(r, 1);
+                var route = remaining.remove(current.id());
+                if (route == null || !matches(current, route)) throw new LlmProviderAccountStore.Unavailable();
+                if (current.platform()) accounts.put(current.id(), new AccountState(current, cipher));
+            }
+            if (!remaining.isEmpty()) throw new LlmProviderAccountStore.Unavailable();
+        }
+        return accounts;
+    }
+
     private static Snapshot snapshot(Connection c, String id) throws SQLException {
         try (var s = c.prepareStatement(
                 "SELECT " + snapshotColumns(c) + " FROM clever_llm_provider p" + SNAPSHOT_JOINS + " WHERE p.id=?")) {

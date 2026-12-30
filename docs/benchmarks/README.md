@@ -2,7 +2,57 @@
 
 English | [简体中文](README.zh-CN.md) | [日本語](README.ja-JP.md) | [한국어](README.ko-KR.md)
 
-The latest Java benchmark results appear first. The 2026-11-25–26 three-protocol diagnostics, earlier comparison, and profiling evidence follow.
+<a id="mcp-http1-b1-2026-12-30"></a>
+
+## Clever MCP on HTTP/1.1 · B1 (2026-12-30)
+
+B1 was the first optimized run. Both methods completed 500,000 requests with zero errors. The two optimized runs together reached 4,849.8 QPS for list and 1,997.8 QPS for call.
+
+| B1 method | QPS | Client mean / P99 / P99.9 (ms) | Gateway mean / P99 / P99.9 (ms) | Mean upstream RTT (ms) | Upstream calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `tools/list` | 4,911.9 | 0.812 / 2.435 / 7.198 | 0.376 / 1.290 / 4.635 | 0.000 | 0 |
+| `tools/call` | 1,995.0 | 2.004 / 5.040 / 11.018 | 0.547 / 1.244 / 3.680 | 0.966 | 500,000 |
+
+Gateway time runs from decoded request headers to response write completion. We subtracted each request’s upstream wait before computing percentiles. The client measured the whole round trip. Spring AI recorded 500,000 HTTP dispatches and 500,000 executions of `immediate` during call. The four-tool list required no upstream dispatch.
+
+| B1 method | Mean JVM cores | Mean / peak RSS (MiB) | G1 pauses | Total / max pause (ms) | CFS throttled periods |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `tools/list` | 1.539 | 321.8 / 338.1 | 441 | 711.53 / 21.08 | 0.098% |
+| `tools/call` | 1.345 | 320.1 / 344.7 | 1,105 | 2,009.53 / 29.48 | 0.000% |
+
+### ABBA crossover · pooled by version
+
+A is the baseline and B includes the request-path optimizations.
+
+| Pooled runs | QPS | Mean JVM cores | Mean RSS (MiB) | G1 pause total (ms) | Gateway P99 / P99.9 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A · `tools/list` | 4,465.1 | 1.621 | 347.1 | 1,881.2 | 1.445 / 5.526 |
+| B · `tools/list` | 4,849.8 | 1.555 | 320.9 | 1,440.3 | 1.383 / 4.668 |
+| A · `tools/call` | 1,886.6 | 1.375 | 350.7 | 3,555.4 | 1.386 / 3.683 |
+| B · `tools/call` | 1,997.8 | 1.339 | 326.6 | 3,696.5 | 1.215 / 3.513 |
+
+We ran A1 → B1 → B2 → A2, with a fresh gateway and load generator for each run. Each version completed 1,000,000 requests per method with zero errors. We divided total successes by total measured seconds and calculated percentiles from pooled samples. Throughput rose 8.62% for list and 5.89% for call. Total call pause time rose 3.97%, including a 29.48 ms G1 remark pause in B1.
+
+<details>
+<summary>Measurement conditions and artifact hashes</summary>
+
+The three k3s nodes ran GraalVM JDK 25. The gateway used CPUs 0–1, a 2 CPU / 4 GiB limit, G1, `-Xmx1300m`, no explicit `-Xms`, H2, `memory` authorization and a delegated API token. The load generator used CPUs 1–3 (4 CPU / 1 GiB limit). Spring AI used CPUs 2–3 (2 CPU / 2 GiB limit). CPU figures cover the JVM process and RSS is its sampled resident memory.
+
+The Apache HttpClient 5.6.5 driver used four closed-loop workers. We warmed each method with 15,000 requests, fetched authenticated `/metrics` eight times, then waited five seconds. An extra 120,000 list and 75,000 call requests preceded their respective timed windows. B1 ran at 07:06–07:13 UTC.
+
+Both test JARs used the same timing instrumentation and a separately controlled driver. The commits identify the production code. Only tests changed after measurement. The [November comparison](#java-comparison-500k) used a different client and warmup. AISIX and Context Forge were not rerun. These measurements describe this workload only.
+
+[A · c76a64844](https://github.com/funky-eyes/clever/commit/c76a64844d1270a5cd43883f0459b83d0b94f1db) → [B · 9f3275872](https://github.com/funky-eyes/clever/commit/9f3275872175794c103b73ab5ff1dca51fc32474)
+
+| Artifact | SHA-256 |
+| --- | ---: |
+| A · Gateway JAR | `2a55f730c56a99f287a0c41da021b84890cb6324c36cff5127a47047a94e4041` |
+| B · Gateway JAR | `1733227ce39f87a045ebbc5ddfe0e5092ddd87290c99101af59fbbee743efb34` |
+| clever-benchmark.jar | `41360d3b6a904ff350f81cd17933b7c5696feb9c2f943c3ec55ced5a4f2e97c4` |
+| BenchmarkMain.class | `1030deb1a72feabd86e64c0c605b04e11788dbc2eae8b32a1741ddbd79ff486f` |
+| Spring AI JAR | `662d14fad7bcd9f5fc63047b5241dee937f8c7564d46d9df458a127d50de9b07` |
+
+</details>
 
 <a id="java-comparison-500k"></a>
 

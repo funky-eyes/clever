@@ -60,9 +60,9 @@ class LlmEstimatedQuotaHttpTest {
 
     @ParameterizedTest
     @CsvSource({
-        "local,false,JSON", "local,true,JSON", "database,false,JSON", "database,true,JSON",
-        "local,false,STREAM", "local,true,STREAM", "database,false,STREAM", "database,true,STREAM",
-        "local,false,PARTIAL", "local,true,PARTIAL", "database,false,PARTIAL", "database,true,PARTIAL"
+        "memory,false,JSON", "memory,true,JSON", "database,false,JSON", "database,true,JSON",
+        "memory,false,STREAM", "memory,true,STREAM", "database,false,STREAM", "database,true,STREAM",
+        "memory,false,PARTIAL", "memory,true,PARTIAL", "database,false,PARTIAL", "database,true,PARTIAL"
     })
     void onlyTheEstimateCanBeExcludedFromTheNextAdmission(String mode, boolean exclude, Reply reply) throws Exception {
         var calls = new AtomicInteger();

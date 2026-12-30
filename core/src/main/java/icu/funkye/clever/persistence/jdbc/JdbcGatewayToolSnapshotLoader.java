@@ -1,8 +1,10 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.mcp.McpToolListing;
 import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.persistence.StableKeyHash;
+import icu.funkye.clever.registry.GatewayMode;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
@@ -125,6 +127,7 @@ public final class JdbcGatewayToolSnapshotLoader {
         private static final McpAppsPolicy APPS_VISIBILITY = new McpAppsPolicy(true);
         private final Map<String, GatewayRecord> gateways;
         private final Map<String, ToolRecord> tools;
+        private final List<McpToolListing> listedTools;
         private final List<String> gatewayOrder;
         private final List<String> toolOrder;
         private final Map<String, List<String>> toolsByName;
@@ -148,6 +151,14 @@ public final class JdbcGatewayToolSnapshotLoader {
             tools = Map.copyOf(ts);
             gatewayOrder = List.copyOf(gs.keySet());
             toolOrder = List.copyOf(ts.keySet());
+            // Preserve listing order independently of the name/hash index used for invocation.
+            List<McpToolListing> listings = new ArrayList<>();
+            for (ToolRecord tool : ts.values()) {
+                GatewayRecord gateway = gs.get(tool.gatewayId());
+                if (gateway != null && gateway.enabled() && tool.enabled() && gateway.mode() == GatewayMode.CATALOG)
+                    listings.add(new McpToolListing(gateway, tool));
+            }
+            listedTools = List.copyOf(listings);
             Map<String, List<String>> names = new LinkedHashMap<>();
             for (String id : toolIdOrder) {
                 ToolRecord tool = ts.get(id);
@@ -214,6 +225,10 @@ public final class JdbcGatewayToolSnapshotLoader {
 
         public Optional<ToolRecord> getTool(String id) {
             return Optional.ofNullable(tools.get(id)).map(Snapshot::copy);
+        }
+
+        public List<McpToolListing> listedTools() {
+            return listedTools;
         }
 
         public List<ToolRecord> listTools(boolean includeInactive) {

@@ -29,7 +29,7 @@ class ShadowSnapshotLifecycleTest {
         assertThat(ShadowSnapshotSettings.from(Map.of()).maxStaleness().toMillis())
                 .isEqualTo(5000);
         assertThat(ShadowSnapshotSettings.from(Map.of()).refreshInterval().toMillis())
-                .isEqualTo(1250);
+                .isEqualTo(5000);
         var configured = ShadowSnapshotSettings.from(
                 Map.of(ShadowSnapshotSettings.ENABLED, "true", ShadowSnapshotSettings.MAX_STALENESS, "2000"));
         assertThat(configured.enabled()).isTrue();
@@ -48,11 +48,24 @@ class ShadowSnapshotLifecycleTest {
     }
 
     @Test
+    void globalSettingsUseFiveSecondsIncludingExplicitEqualBounds() {
+        var production = icu.funkye.clever.snapshot.ProductionSnapshotSettings.from(Map.of());
+        assertThat(production.refreshInterval()).isEqualTo(java.time.Duration.ofSeconds(5));
+        assertThat(production.maxStaleness()).isEqualTo(production.refreshInterval());
+        var explicit = ShadowSnapshotSettings.from(Map.of(ShadowSnapshotSettings.REFRESH_INTERVAL, "5000"));
+        assertThat(explicit.refreshInterval()).isEqualTo(production.refreshInterval());
+        assertThat(ShadowSnapshotSettings.from(Map.of(ShadowSnapshotSettings.REFRESH_INTERVAL, "250"))
+                        .refreshInterval()
+                        .toMillis())
+                .isEqualTo(250);
+    }
+
+    @Test
     void extendingFreshnessDoesNotSlowDownRefresh() {
         var extended = ShadowSnapshotSettings.from(Map.of(ShadowSnapshotSettings.MAX_STALENESS, "30000"));
         assertThat(extended.maxStaleness().toMillis()).isEqualTo(30000);
-        assertThat(extended.refreshInterval().toMillis()).isEqualTo(1250);
-        for (String invalid : new String[] {"", "0", "-1", "1.5", "5000", "5001", "999999999999999999999999"}) {
+        assertThat(extended.refreshInterval().toMillis()).isEqualTo(5000);
+        for (String invalid : new String[] {"", "0", "-1", "1.5", "5001", "999999999999999999999999"}) {
             assertThatThrownBy(
                             () -> ShadowSnapshotSettings.from(Map.of(ShadowSnapshotSettings.REFRESH_INTERVAL, invalid)))
                     .isInstanceOf(IllegalArgumentException.class)

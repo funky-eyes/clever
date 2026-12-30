@@ -50,9 +50,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** One process-local warmup of the actual HTTP, MCP registry, and upstream transport paths. */
 public final class McpWarmup implements AutoCloseable {
+    private final ReentrantLock lock = new ReentrantLock();
+
     public static final String UPSTREAM_PATH = "/warm-up-mcp";
     private static final String TOOL_NAME = "__clever_mcp_warmup";
     private static final String METHOD = "tools/call";
@@ -156,10 +159,13 @@ public final class McpWarmup implements AutoCloseable {
 
     public void awaitCompletion() throws InterruptedException {
         if (completed.getCount() == 0) return;
-        synchronized (this) {
+        lock.lock();
+        try {
             if (!closed && coordinator == null) {
                 coordinator = Thread.ofVirtual().name("clever-mcp-warmup").start(this::run);
             }
+        } finally {
+            lock.unlock();
         }
         completed.await();
     }
@@ -337,10 +343,15 @@ public final class McpWarmup implements AutoCloseable {
     }
 
     @Override
-    public synchronized void close() {
-        closed = true;
-        if (coordinator != null && completed.getCount() != 0) coordinator.interrupt();
-        else completed.countDown();
+    public void close() {
+        lock.lock();
+        try {
+            closed = true;
+            if (coordinator != null && completed.getCount() != 0) coordinator.interrupt();
+            else completed.countDown();
+        } finally {
+            lock.unlock();
+        }
     }
 
     private static final class PinnedServerCertificate extends X509ExtendedTrustManager {

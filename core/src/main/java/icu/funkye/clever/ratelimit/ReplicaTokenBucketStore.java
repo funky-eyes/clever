@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Local Bucket4j token buckets. Entries are retired only after active requests have left. */
 final class ReplicaTokenBucketStore {
@@ -65,6 +66,8 @@ final class ReplicaTokenBucketStore {
     }
 
     private static final class Entry {
+        private final ReentrantLock lock = new ReentrantLock();
+
         final AtomicInteger users = new AtomicInteger();
         final AtomicLong expiresAt = new AtomicLong();
         final Clock clock;
@@ -141,11 +144,14 @@ final class ReplicaTokenBucketStore {
                 entry.expiresAt.accumulateAndGet(expires, Math::max);
                 ConsumptionProbe probe;
                 long effectiveMillis;
-                synchronized (entry) {
+                entry.lock.lock();
+                try {
                     // Keep the probe's refill state and clock sample in the same order.
                     // Configuration updates already exclude active callers through users.
                     effectiveMillis = TimeUnit.NANOSECONDS.toMillis(entry.clock.advance(now));
                     probe = entry.bucket.tryConsumeAndReturnRemaining(1);
+                } finally {
+                    entry.lock.unlock();
                 }
                 long wait = probe.isConsumed() ? probe.getNanosToWaitForReset() : probe.getNanosToWaitForRefill();
                 long waitMillis = TimeUnit.NANOSECONDS.toMillis(wait);

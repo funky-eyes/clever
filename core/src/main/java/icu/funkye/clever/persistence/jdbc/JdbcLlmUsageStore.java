@@ -32,6 +32,7 @@ import static icu.funkye.clever.llm.LlmQuotaStore.Scope.*;
 public final class JdbcLlmUsageStore implements LlmUsageStore {
     private final DataSource db;
     private final LlmSpendStore spend;
+    private final PostgresLlmBudgetGuard guard = new PostgresLlmBudgetGuard();
     private volatile Consumer<Key> settledUsageObserver;
     private final CopyOnWriteArrayList<Consumer<Key>> exporters = new CopyOnWriteArrayList<>();
 
@@ -106,19 +107,26 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     // A semantic lookup can occupy slot one before the bounded inference attempts.
     private static final int MAX_EXPLANATION_ATTEMPTS = MAX_DIAGNOSTIC_ATTEMPTS + 1;
 
-    private static final String INSERT =
+    static final String USAGE_COLUMNS =
             """
             INSERT INTO clever_llm_usage (request_id,attempt_no,team_id,caller_id,model_id,alias_name,
             provider_id,provider_model,streaming,started_ms,usage_state,outcome,caller_lease_ms,model_lease_ms,provider_lease_ms,
             route_kind,route_provider_version,route_model_key,route_started_ms,route_expires_at_ms,route_fallback,account_id,member_id,
-            attribution_user_key,attribution_issuer_key,attribution_mapping_key)
+            attribution_user_key,attribution_issuer_key,attribution_mapping_key
             """;
-    private static final String UNMETERED = INSERT
-            + """
-            SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL,NULL,?,?,?,%s,%s+?,?,?,?,?,?,? WHERE NOT EXISTS (
+    private static final String INSERT = USAGE_COLUMNS + ") ";
+    private static final String NO_QUOTAS =
+            """
+            WHERE NOT EXISTS (
               SELECT 1 FROM clever_llm_quota WHERE team_id=? AND enabled=TRUE
                AND ((scope_kind='CALLER' AND target_id=?) OR (scope_kind='MODEL' AND target_id=?) OR (scope_kind='TARGET' AND target_id=?)))
-            AND NOT EXISTS (SELECT 1 FROM clever_llm_rate_policy WHERE team_id=? AND enabled=TRUE)
+            """;
+    private static final String NO_POLICIES =
+            "AND NOT EXISTS (SELECT 1 FROM clever_llm_rate_policy WHERE team_id=? AND enabled=TRUE) ";
+    private static final String UNMETERED = INSERT
+            + "SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL,NULL,?,?,?,%s,%s+?,?,?,?,?,?,? "
+            + NO_QUOTAS + NO_POLICIES
+            + """
             AND (?=0 OR (
               NOT EXISTS (SELECT 1 FROM clever_llm_team_budget WHERE team_id=? AND daily_limit IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM clever_llm_scoped_budget
@@ -283,10 +291,15 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 ? meteredTokens
                 : attempt.kind() == LlmRoutingSignal.Kind.FUN_ASR
                         || meteredTokens && attempt.kind() != LlmRoutingSignal.Kind.PASSTHROUGH;
-        try (var c = db.getConnection()) {
+        try (var slot = reserveSpend ? guard.admission(model.teamId()) : null;
+                var c = db.getConnection()) {
+            // Replace a likely zero-row INSERT with a point read. A peer can remove the price
+            // between requests: the unmetered path must still preserve the submitted start time.
+            // The full transaction independently checks the current rate, quotas and budgets.
             if (expectedPriceVersion == null
                     && model.selectedProviderTags().isEmpty()
                     && model.selectedAccountTags().isEmpty()
+                    && !(reserveSpend && knownPrice(c, model))
                     && insert(
                             c,
                             key,
@@ -304,11 +317,21 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             JdbcLlmQuotaStore.transaction(c);
             try {
                 String team = model.teamId();
-                var caller = JdbcLlmQuotaStore.lock(c, team, CALLER, credential);
-                var alias = JdbcLlmQuotaStore.lock(c, team, MODEL, model.id());
-                var target = JdbcLlmQuotaStore.lock(c, team, TARGET, model.providerId());
-                List<LlmQuotaPolicy> policies = localRates ? List.of() : JdbcLlmQuotaPolicies.lockEnabled(c, team);
-                long now = JdbcLlmQuotaStore.now(c);
+                var first = guard.postgres(c)
+                        ? lockCaller(c, credential, model, localRates)
+                        : new CallerLock(JdbcLlmQuotaStore.lock(c, team, CALLER, credential), null);
+                var caller = first.caller();
+                JdbcLlmQuotaStore.Window alias = null, target = null;
+                List<LlmQuotaPolicy> policies = List.of();
+                long now;
+                if (first.idleClock() != null) {
+                    now = first.idleClock();
+                } else {
+                    alias = JdbcLlmQuotaStore.lock(c, team, MODEL, model.id());
+                    target = JdbcLlmQuotaStore.lock(c, team, TARGET, model.providerId());
+                    if (!localRates) policies = JdbcLlmQuotaPolicies.lockEnabled(c, team);
+                    now = JdbcLlmQuotaStore.now(c);
+                }
                 var conditional = JdbcLlmQuotaPolicies.evaluate(c, policies, credential, model, now);
                 var callerRefusal =
                         JdbcLlmQuotaStore.refusal(c, team, CALLER, credential, caller, now, meteredTokens, localRates);
@@ -350,10 +373,13 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         accountId);
                 recordTags(c, key, "clever_llm_usage_provider_tag", model.selectedProviderTags());
                 recordTags(c, key, "clever_llm_usage_account_tag", model.selectedAccountTags());
-                if (reserveSpend)
-                    JdbcLlmSpendStore.reserve(c, key, credential, model, leaseMillis, expectedPriceVersion);
+                var reservation = reserveSpend
+                        ? JdbcLlmSpendStore.reserve(c, key, credential, model, leaseMillis, expectedPriceVersion)
+                        : null;
+                boolean remember = reserveSpend && guard.postgres(c);
                 var requests = localRates ? null : JdbcLlmQuotaStore.requestWindow(caller, now);
                 c.commit();
+                if (remember) guard.remember(model, key, reservation);
                 return requests == null ? Admission.ADMITTED : new Admission(true, requests);
             } catch (JdbcLlmQuotaStore.ClockRegression e) {
                 // A replayed attempt stays a duplicate even when its quota window is ahead of the clock.
@@ -400,6 +426,42 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             }
             throw e;
         }
+    }
+
+    private record CallerLock(JdbcLlmQuotaStore.Window caller, Long idleClock) {}
+
+    // The first lock doubles as an absence check. Include CALLER in the statement-snapshot
+    // predicate even when FOR UPDATE returns no row: a concurrent disable may have made us wait.
+    // Any hit requires fresh statements for the remaining locks and a clock after the last wait.
+    private static CallerLock lockCaller(Connection c, String credential, LlmRegistry.Model model, boolean localRates)
+            throws SQLException {
+        String sql = "SELECT q.*, (SELECT " + JdbcLlmQuotaStore.clockMillis(c) + " " + NO_QUOTAS
+                + (localRates ? "" : NO_POLICIES) + ") AS idle_clock FROM (SELECT 1) tick LEFT JOIN ("
+                + JdbcLlmQuotaStore.LOCK_ENABLED + ") q ON TRUE";
+        try (var s = c.prepareStatement(sql)) {
+            s.setString(1, model.teamId());
+            s.setString(2, credential);
+            s.setString(3, model.id());
+            s.setString(4, model.providerId());
+            int index = 5;
+            if (!localRates) s.setString(index++, model.teamId());
+            s.setString(index++, model.teamId());
+            s.setString(index++, CALLER.name());
+            s.setString(index, credential);
+            try (var r = s.executeQuery()) {
+                r.next();
+                var caller = r.getObject(1) == null ? null : JdbcLlmQuotaStore.window(r);
+                long clock = r.getLong("idle_clock");
+                return new CallerLock(caller, r.wasNull() ? null : clock);
+            }
+        }
+    }
+
+    private boolean knownPrice(Connection c, LlmRegistry.Model model) throws SQLException {
+        return guard.priced(model.teamId(), model.providerId(), model.providerModel())
+                && JdbcLlmSpendStore.pricing(c, model.providerId(), StableKeyHash.sha256(model.providerModel()), false)
+                                .price()
+                        != null;
     }
 
     /**
@@ -777,14 +839,38 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             long tokenDelta)
             throws SQLException {
         boolean updated = settle(key, outcome, counts, audioDurationMillis, duration, first, refundable, tokenDelta);
-        if (updated) {
-            var observer = settledUsageObserver;
-            if (observer != null) notifySettled(observer, key);
-            if (!exporters.isEmpty()) {
-                for (var exporter : exporters) notifySettled(exporter, key);
-            }
-        }
+        if (updated) publishSettlement(key);
         return updated;
+    }
+
+    public static boolean batchable(LlmUsageEvent event) {
+        return PostgresLlmUsageBatch.supports(event);
+    }
+
+    private static final int BATCH_ROWS = 128;
+
+    /** Up to one batch of independent receipts and their explanations. False leaves no writes committed. */
+    public boolean recordBatch(List<LlmUsageEvent> events) throws SQLException {
+        if (events.isEmpty() || events.size() > 2 * BATCH_ROWS) return false;
+        int attempts = 0;
+        for (var event : events) {
+            if (!batchable(event)) return false;
+            if (event instanceof LlmUsageEvent.AttemptCompleted) attempts++;
+        }
+        if (attempts > BATCH_ROWS || events.size() - attempts > BATCH_ROWS) return false;
+        try (var c = db.getConnection()) {
+            if (!PostgresLlmUsageBatch.write(c, events)) return false;
+        }
+        for (var event : events) {
+            if (event instanceof LlmUsageEvent.AttemptCompleted attempt) publishSettlement(attempt.key());
+        }
+        return true;
+    }
+
+    private void publishSettlement(Key key) {
+        var observer = settledUsageObserver;
+        if (observer != null) notifySettled(observer, key);
+        for (var exporter : exporters) notifySettled(exporter, key);
     }
 
     private static void notifySettled(Consumer<Key> observer, Key key) {
@@ -805,24 +891,32 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             boolean refundable,
             long tokenDelta)
             throws SQLException {
-        try (var c = db.getConnection()) {
+        try (var slot = guard.settlement(key);
+                var c = db.getConnection()) {
             // Replayed receipts can bypass the wire parser. Fun-ASR retains even a partial duration,
             // so consult the persisted operation before discarding an interrupted or invalid report.
             boolean checkUpload =
                     audioDurationMillis != null && !LlmUsageStore.chargeableUpload(outcome, audioDurationMillis);
+            // A local hold cannot finish through the unmetered UPDATE. Peers and replay after
+            // eviction still use the database predicate, including the pending-receipt fence.
             if (!checkUpload
+                    && !guard.priced(key)
                     && complete(c, FINISH_UNMETERED, key, outcome, counts, audioDurationMillis, duration, first))
                 return true;
             JdbcLlmQuotaStore.transaction(c);
             try {
-                var pending = settlePending(c, key, tokenDelta, checkUpload);
-                if (pending == Pending.MISSING) {
+                boolean joinQuote = guard.postgres(c);
+                var pending = settlePending(c, key, tokenDelta, checkUpload, joinQuote);
+                if (pending == null) {
                     c.rollback();
                     return false;
                 }
-                if (pending == Pending.DISCARD_UPLOAD_DURATION) audioDurationMillis = null;
+                if (pending.discardDuration()) audioDurationMillis = null;
                 // An approximation can reconcile token quotas. Financial holds require provider usage.
-                JdbcLlmSpendStore.settle(c, key, estimated(counts) ? null : counts, audioDurationMillis, refundable);
+                var reported = estimated(counts) ? null : counts;
+                if (joinQuote)
+                    JdbcLlmSpendStore.settle(c, key, reported, audioDurationMillis, refundable, pending.quote());
+                else JdbcLlmSpendStore.settle(c, key, reported, audioDurationMillis, refundable);
                 boolean updated = complete(c, FINISH, key, outcome, counts, audioDurationMillis, duration, first);
                 c.commit();
                 return updated;
@@ -830,6 +924,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 c.rollback();
                 throw e;
             }
+        } finally {
+            guard.forget(key);
         }
     }
 
@@ -949,34 +1045,41 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         }
     }
 
-    private enum Pending {
-        MISSING,
-        ACCEPTED,
-        DISCARD_UPLOAD_DURATION
-    }
+    private record Pending(boolean discardDuration, JdbcLlmSpendStore.Quote quote) {}
 
-    private static Pending settlePending(Connection c, Key key, long delta, boolean checkUpload) throws SQLException {
-        try (var s = c.prepareStatement(
-                "SELECT team_id,caller_id,model_id,started_ms,caller_lease_ms,model_lease_ms,provider_id,provider_lease_ms"
-                        + (checkUpload ? ",route_kind" : "") + " FROM clever_llm_usage" + PENDING + " FOR UPDATE")) {
+    // Usage and its optional quote are inserted together. The quote terms are immutable and
+    // settlement must win the pending usage row. Do not lock spend ahead of quota and budget rows.
+    private static final String PENDING_WITH_QUOTE = "SELECT " + JdbcLlmSpendStore.QUOTE_COLUMNS
+            + """
+            ,u.model_id,u.started_ms,u.caller_lease_ms,u.model_lease_ms,u.provider_lease_ms
+            FROM clever_llm_usage u LEFT JOIN clever_llm_spend s
+              ON s.request_id=u.request_id AND s.attempt_no=u.attempt_no AND s.quote_state='pending'
+            WHERE u.request_id=? AND u.attempt_no=? AND u.outcome='pending' FOR UPDATE OF u
+            """;
+    private static final String PENDING_ONLY =
+            "SELECT team_id,caller_id,model_id,started_ms,caller_lease_ms,model_lease_ms,provider_id,provider_lease_ms,"
+                    + "route_kind FROM clever_llm_usage" + PENDING + " FOR UPDATE";
+
+    private static Pending settlePending(Connection c, Key key, long delta, boolean checkUpload, boolean joinQuote)
+            throws SQLException {
+        try (var s = c.prepareStatement(joinQuote ? PENDING_WITH_QUOTE : PENDING_ONLY)) {
             s.setString(1, key.requestId());
             s.setInt(2, key.attempt());
             try (var r = s.executeQuery()) {
-                if (!r.next()) return Pending.MISSING;
-                var pending = Pending.ACCEPTED;
-                if (checkUpload) {
-                    String kind = r.getString(9);
-                    if ("TRANSCRIPTION".equals(kind) || "TRANSLATION".equals(kind))
-                        pending = Pending.DISCARD_UPLOAD_DURATION;
-                }
+                if (!r.next()) return null;
+                String kind = r.getString("route_kind");
+                var pending = new Pending(
+                        checkUpload && ("TRANSCRIPTION".equals(kind) || "TRANSLATION".equals(kind)),
+                        joinQuote ? JdbcLlmSpendStore.quote(r) : null);
                 if (delta == 0) return pending;
-                String team = r.getString(1);
-                long started = r.getLong(4);
-                if (r.getObject(5) != null)
-                    JdbcLlmQuotaStore.reconcile(c, team, CALLER, r.getString(2), started, delta);
-                if (r.getObject(6) != null) JdbcLlmQuotaStore.reconcile(c, team, MODEL, r.getString(3), started, delta);
-                if (r.getObject(8) != null)
-                    JdbcLlmQuotaStore.reconcile(c, team, TARGET, r.getString(7), started, delta);
+                String team = r.getString("team_id");
+                long started = r.getLong("started_ms");
+                if (r.getObject("caller_lease_ms") != null)
+                    JdbcLlmQuotaStore.reconcile(c, team, CALLER, r.getString("caller_id"), started, delta);
+                if (r.getObject("model_lease_ms") != null)
+                    JdbcLlmQuotaStore.reconcile(c, team, MODEL, r.getString("model_id"), started, delta);
+                if (r.getObject("provider_lease_ms") != null)
+                    JdbcLlmQuotaStore.reconcile(c, team, TARGET, r.getString("provider_id"), started, delta);
                 return pending;
             }
         }
@@ -1019,9 +1122,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         return counts != null && counts.estimated();
     }
 
-    @Override
-    public void saveExplanation(String requestId, ExplanationOwner owner, RouteExplanation explanation)
-            throws SQLException {
+    static String encodeExplanation(RouteExplanation explanation) {
         var metadata = JSON.createObjectNode();
         var skips = metadata.putArray("skips");
         for (var skip : explanation.skips()) {
@@ -1031,7 +1132,13 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         for (var failure : explanation.attemptFailures()) {
             failures.addObject().put("attempt", failure.ordinal()).put("reason", failure.reason());
         }
-        String encoded = metadata.toString();
+        return metadata.toString();
+    }
+
+    @Override
+    public void saveExplanation(String requestId, ExplanationOwner owner, RouteExplanation explanation)
+            throws SQLException {
+        String encoded = encodeExplanation(explanation);
         try (var c = db.getConnection()) {
             c.setAutoCommit(false);
             try (var s = c.prepareStatement(
@@ -1226,7 +1333,11 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     @Override
     public int purgeExpiredExplanations() throws SQLException {
         try (var c = db.getConnection()) {
-            var expired = "recorded_ms < (" + JdbcLlmQuotaStore.clockMillis(c) + ")-" + DIAGNOSTICS_WINDOW_MILLIS;
+            // Evaluate PostgreSQL's volatile clock once per statement so the time index can bound the scan.
+            var clock = JdbcLlmQuotaStore.clockMillis(c);
+            if ("PostgreSQL".equals(c.getMetaData().getDatabaseProductName()))
+                clock = "SELECT CAST(" + clock + " AS BIGINT)";
+            var expired = "recorded_ms < (" + clock + ")-" + DIAGNOSTICS_WINDOW_MILLIS;
             var ids = new ArrayList<String>();
             try (var select = c.prepareStatement("SELECT request_id FROM clever_llm_route_explanation WHERE " + expired
                             + " ORDER BY recorded_ms LIMIT " + MAX_EXPLANATIONS_PER_PURGE);

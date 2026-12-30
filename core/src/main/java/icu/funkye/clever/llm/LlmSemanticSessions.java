@@ -11,10 +11,13 @@ import java.util.LinkedHashMap;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 
 /** Per-gateway choices. Only successful completions publish or refresh a match. */
 final class LlmSemanticSessions {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private static final int CAPACITY = 4096;
     private final LinkedHashMap<Key, Pin> pins = new LinkedHashMap<>();
     private final LongSupplier clock;
@@ -83,17 +86,27 @@ final class LlmSemanticSessions {
         }
     }
 
-    synchronized Pin find(Session session) {
-        var pin = pins.get(session.key());
-        if (pin != null && clock.getAsLong() - pin.expiresAt >= 0) {
-            pins.remove(session.key());
-            return null;
+    Pin find(Session session) {
+        lock.lock();
+        try {
+            var pin = pins.get(session.key());
+            if (pin != null && clock.getAsLong() - pin.expiresAt >= 0) {
+                pins.remove(session.key());
+                return null;
+            }
+            return pin;
+        } finally {
+            lock.unlock();
         }
-        return pin;
     }
 
-    synchronized void invalidate(Session session, Pin observed) {
-        pins.remove(session.key(), observed);
+    void invalidate(Session session, Pin observed) {
+        lock.lock();
+        try {
+            pins.remove(session.key(), observed);
+        } finally {
+            lock.unlock();
+        }
     }
 
     Update match(Session session, LlmRegistry.Route selected, Revision auxiliary) {
@@ -105,12 +118,17 @@ final class LlmSemanticSessions {
         return new Update(() -> complete(session, observed, observed));
     }
 
-    private synchronized void complete(Session session, Pin expected, Pin next) {
-        // A late reply cannot replace another winner, renew an expired entry or resurrect a discarded one.
-        if (find(session) != expected) return;
-        next.expiresAt = clock.getAsLong() + TimeUnit.SECONDS.toNanos(session.ttlSeconds());
-        pins.putLast(session.key(), next);
-        if (pins.size() > CAPACITY) pins.pollFirstEntry();
+    private void complete(Session session, Pin expected, Pin next) {
+        lock.lock();
+        try {
+            // A late reply cannot replace another winner, renew an expired entry or resurrect a discarded one.
+            if (find(session) != expected) return;
+            next.expiresAt = clock.getAsLong() + TimeUnit.SECONDS.toNanos(session.ttlSeconds());
+            pins.putLast(session.key(), next);
+            if (pins.size() > CAPACITY) pins.pollFirstEntry();
+        } finally {
+            lock.unlock();
+        }
     }
 
     record Update(Runnable complete) {

@@ -64,7 +64,7 @@ class LlmAccountingBenchmark {
                                 "accounting mode=%s workers=%d teams=%d n=%d admission_us_p50_p95_p99=%s finish_us_p50_p95_p99=%s "
                                         + "foreground_rps=%.1f drained_rps=%.1f lock_waiters_total=%d samples=%d "
                                         + "errors=0 settled=%d tokens=%d held=0 uncertain=0%n",
-                                database ? "database" : "local",
+                                database ? "database" : "memory",
                                 WORKERS,
                                 shared ? 1 : WORKERS,
                                 REQUESTS,

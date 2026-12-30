@@ -11,9 +11,12 @@ import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Local YAML catalog loader with process-local mtime/size caching; deliberately no Redis. */
 public final class CatalogService {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private static final long MAX_CATALOG_BYTES = 4L * 1024 * 1024;
     private static final ObjectMapper YAML = new tools.jackson.dataformat.yaml.YAMLMapper();
     private final Path path;
@@ -31,7 +34,8 @@ public final class CatalogService {
         long modified = attrs.lastModifiedTime().toMillis();
         Cache current = cache;
         if (current != null && current.modified == modified && current.size == attrs.size()) return current.snapshot;
-        synchronized (this) {
+        lock.lock();
+        try {
             current = cache;
             if (current != null && current.modified == modified && current.size == attrs.size())
                 return current.snapshot;
@@ -39,6 +43,8 @@ public final class CatalogService {
             CatalogSnapshot loaded = parse(root);
             cache = new Cache(modified, attrs.size(), loaded);
             return loaded;
+        } finally {
+            lock.unlock();
         }
     }
 

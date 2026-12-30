@@ -21,6 +21,7 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
     private static final String MATCH = " WHERE team_id=? AND scope_kind=? AND target_id=?";
     private static final String SELECT = "SELECT version,rpm,concurrency_limit,tpm,daily_tokens,minute_slot,day_slot,"
             + "requests_used,minute_used,day_used FROM clever_llm_quota" + MATCH;
+    static final String LOCK_ENABLED = SELECT + " AND enabled=TRUE FOR UPDATE";
     private static final long MINUTE = 60_000, DAY = 86_400_000;
     private static final Policy UNSET = new Policy(0, new Limits(null, null, null, null));
     private final DataSource db;
@@ -166,20 +167,17 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
 
     // Always lock caller before model, including settlement. Disabled rows retain their current windows.
     static Window lock(Connection c, String team, Scope scope, String id) throws SQLException {
-        try (var s = c.prepareStatement(SELECT + " AND enabled=TRUE FOR UPDATE")) {
+        try (var s = c.prepareStatement(LOCK_ENABLED)) {
             bindTarget(s, 1, team, scope, id);
             try (var r = s.executeQuery()) {
-                return !r.next()
-                        ? null
-                        : new Window(
-                                policy(r).limits(),
-                                r.getLong(6),
-                                r.getLong(7),
-                                r.getLong(8),
-                                r.getBigDecimal(9),
-                                r.getBigDecimal(10));
+                return r.next() ? window(r) : null;
             }
         }
+    }
+
+    static Window window(ResultSet r) throws SQLException {
+        return new Window(
+                policy(r).limits(), r.getLong(6), r.getLong(7), r.getLong(8), r.getBigDecimal(9), r.getBigDecimal(10));
     }
 
     static String clockMillis(Connection c) throws SQLException {

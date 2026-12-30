@@ -111,14 +111,44 @@ final class LlmRequestExplanation {
         if (!skips.contains(skip)) skips.add(skip);
     }
 
+    List<LlmRegistry.Route> filterHealthy(List<LlmRegistry.Route> routes) {
+        for (var route : routes) {
+            var health = route.health();
+            if (health == null || health.phase() == null || !health.phase().blocked()) continue;
+            // Preserve the diagnostic order and skip cap when several kinds of failure coexist.
+            var kept = filter(
+                    routes,
+                    r -> r.health() == null || r.health().phase() != LlmHealthStore.Phase.COOLDOWN,
+                    "target_cooldown");
+            kept = filter(
+                    kept,
+                    r -> r.health() == null || r.health().phase() != LlmHealthStore.Phase.RECOVERING,
+                    "target_recovery_in_progress");
+            return filter(
+                    kept,
+                    r -> r.health() == null || r.health().phase() != LlmHealthStore.Phase.UNHEALTHY,
+                    "target_background_unhealthy");
+        }
+        return List.copyOf(routes);
+    }
+
     List<LlmRegistry.Route> filter(List<LlmRegistry.Route> routes, Predicate<LlmRegistry.Route> eligible, String code) {
-        return routes.stream()
-                .filter(route -> {
-                    if (eligible.test(route)) return true;
-                    skip(route, code);
-                    return false;
-                })
-                .toList();
+        // Most eligible pools pass every check. Copy only on the first exclusion.
+        ArrayList<LlmRegistry.Route> kept = null;
+        int index = 0;
+        for (var route : routes) {
+            if (!eligible.test(route)) {
+                if (kept == null) {
+                    kept = new ArrayList<>(routes.size());
+                    for (int i = 0; i < index; i++) kept.add(routes.get(i));
+                }
+                skip(route, code);
+            } else if (kept != null) {
+                kept.add(route);
+            }
+            index++;
+        }
+        return List.copyOf(kept == null ? routes : kept);
     }
 
     void attemptFailure(int ordinal, Exception failure) {

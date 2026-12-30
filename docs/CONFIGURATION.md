@@ -107,7 +107,7 @@ Use your own stable JWT signing secret and initial administrator password, and p
 | OIDC | `CLEVER_OIDC_ISSUER`, `CLEVER_OIDC_AUDIENCE`, `CLEVER_OIDC_JWKS_URI` | Issuer and audience must be configured together |
 | Gateway OAuth | `CLEVER_OAUTH_*`, `CLEVER_DCR_*` | Discovery, protected-resource metadata, DCR and exchange bounds; see [OAuth/security](OAUTH_SECURITY.md) |
 | Telemetry | `CLEVER_OTEL_*`, `CLEVER_DATA_PLANE_AUDIT_*` | Opt-in tracing / asynchronous best-effort data-plane audit and configurable queue/retries; see [operations](OPERATIONS.md) |
-| JDBC snapshots | `CLEVER_SNAPSHOT_ENABLED`, `CLEVER_SNAPSHOT_MAX_STALENESS_MS` (5000), `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS`, `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` (3600000) | Configure refresh cadence, normal maximum age and outage age |
+| JDBC snapshots | `CLEVER_SNAPSHOT_ENABLED`, `CLEVER_SNAPSHOT_MAX_STALENESS_MS` (5000), `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` (5000), `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` (3600000) | Configure refresh cadence, normal maximum age and outage age |
 | Plugin concurrency | `CLEVER_PLUGIN_MAX_CONCURRENT` (0) | Zero or an omitted value imposes no plugin concurrency limit; set 1–4096 to enforce a shared semaphore limit |
 | jq filter workers | `CLEVER_JQ_FILTER_WORKERS` (0) | Zero or an omitted value imposes no concurrent worker limit; set 1–32 to enforce a semaphore limit. Input/output size and timeout limits remain active. |
 
@@ -132,13 +132,38 @@ CLEVER_ENCRYPTION_KEY=<base64 32-byte AES key>
 
 The production snapshot path defaults to enabled for a verified JDBC store domain. Set
 `CLEVER_SNAPSHOT_ENABLED=false` to disable it, or explicitly set it to `true` to require support at
-startup. With the implicit default, unsupported storage uses the established routes. The maximum age
-defaults to five seconds. The delay after each completed refresh attempt defaults to the smaller of
-1,250 ms and one quarter of the maximum age. To set the delay explicitly, use a positive integer
-`CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` below the maximum age. These timing settings also apply to
-the replica governance and shadow snapshots. JDBC-backed LLM routes always use their own verified
+startup. With the implicit default, unsupported storage uses the established routes. The normal maximum age and target refresh interval both
+default to five seconds for MCP, LLM, file, job, video, governance and shadow snapshots.
+An explicit `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` must be a positive integer no greater than
+the maximum age. If you set a maximum age below five seconds and omit the interval, the
+interval stays at one quarter of that age.
+
+**MCP authorization upgrade.** With supported snapshots enabled, eligible MCP requests now
+default to `CLEVER_MCP_AUTHORIZATION_MODE=memory` (property `clever.mcp.authorization.mode`).
+For the previous synchronous owner and grant checks, set `database` before upgrading.
+Set the same value on all replicas. With snapshots disabled, the default is `database`.
+Explicit `memory` requires enabled snapshots and a verified store domain at startup.
+Unknown modes fail startup.
+
+In `memory`, a human-delegated API token alone no longer forces a JDBC route. On eligible
+root, Virtual Server and Direct Proxy paths the gateway verifies the credential and checks
+token state, owner, membership and grants against the selected generation. The gateway
+rechecks lifetime and the current generation at authorization boundaries. Each replica
+observes revocations on its next successful refresh that includes the change. During a
+database outage, that delay can extend to the outage limit below. Use `database` if
+revocation must be visible before the next refresh. This setting is independent of LLM
+accounting and does not change management or direct A2A authorization.
+
+The first load starts immediately. The scheduler caps the delay after each load to leave
+room for the next read before expiry. With the defaults it reserves twice the last load
+time, at least 100 ms and at most 2.5 seconds. A slow read leaves a minimum retry delay
+of 100 ms. The normal age still starts at the beginning of the successful read.
+Explicitly shorter intervals continue to apply when they fit within this budget.
+Allow for this cadence when checking whether a permission change has become visible.
+
+JDBC-backed LLM routes always use their own verified
 snapshot, including when MCP snapshots are disabled. Startup fails if that LLM transaction domain
-cannot be verified; there is no synchronous JDBC admission or accounting fallback for that backend.
+cannot be verified. A missing or expired generation fails closed in every LLM accounting mode.
 
 When a refresh is waiting on JDBC, fails to connect, or cannot finish its database
 read within the normal age limit, the last successful snapshot remains usable for up to
@@ -158,14 +183,43 @@ and A2A calls recheck the current generation before each dispatch attempt. Revoc
 effect when the refreshed generation is observed and cannot recall an already-sent request.
 Direct Proxy, external OIDC authentication, plugin bindings, and Gateway governance can affect
 whether a request qualifies for snapshot routing. Task persistence and OAuth leases have their own
-storage requirements; best-effort data-plane audit and LLM usage writes use separate queues.
+storage requirements. Best-effort data-plane audit and asynchronous LLM usage writes use separate queues.
+
+#### LLM accounting and caller authorization
+
+Set `clever.llm.accounting.mode` in `clever.properties` or set `CLEVER_LLM_ACCOUNTING_MODE` in the
+environment. The environment takes precedence at startup. Use the same mode on every replica.
+
+**Upgrading to 0.4.0.** If you previously omitted the mode, the default now uses snapshot
+authorization for LLM delegation. An effective value of `local` prevents startup. Replace it
+with `memory` for asynchronous billing and delayed revocation, or choose `database` for live
+delegation checks and shared reservations. Follow the [switching procedure](llm-replica-contract.md#switching-modes)
+before moving to `database`, including draining usage and removing journal settings.
+
+| Mode | Human-delegated API Tokens on the LLM data plane | Token and budget reservations |
+| --- | --- | --- |
+| `memory` (default) | Check the token, owner, team membership and roles in the current verified LLM snapshot. | Per process, with asynchronous billing delivery. Route traffic to one active gateway and fence any standby externally. |
+| `database` | Recheck the token, owner, team membership and roles against JDBC on each request. | Reserve direct TPM, daily tokens and money on a shared writable primary. |
+
+Use the default `memory` mode only if delayed revocation is acceptable. For model
+discovery and inference, this applies to local API-token JWTs and OIDC callers mapped to those
+tokens. The gateway still verifies credentials and rechecks access before dispatch. The snapshot
+combines caller, policy and routing state. Changes take effect when a replica observes a fresh
+generation. Until then, revoked access may still work within the normal age limit (default 5 seconds)
+or the outage limit (default 1 hour from the start of the last successful load).
+`CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS=0` disables the extension and keeps the normal limit.
+The LLM setting has no effect on management, MCP or A2A authorization.
+
+JDBC is still required at startup, for refresh and for billing delivery. An optional usage journal
+synchronizes records to local disk. Shared caches, OIDC discovery and JWKS refresh, integrations
+and upstream calls can still perform I/O. See [deployment and recovery](llm-replica-contract.md#choose-a-billing-topology).
 
 #### Database outage behavior by route
 
-Human-delegated API Tokens require a live database check of the token, owner account, team
-membership and role grants on every request, even on snapshot-backed paths. This also applies
-to OIDC LLM calls bound to a human-owned token. If authorization storage is unavailable before
-dispatch, the gateway returns HTTP 503 without sending upstream; already-sent requests cannot
+Management, direct A2A, legacy MCP routes and each data plane in `database` mode require
+live checks of human-delegated tokens, owners, team membership and roles. This includes
+OIDC LLM calls bound to a human-owned token in `database` mode. If a required live check
+cannot reach the database, the gateway returns HTTP 503 before dispatch. Already-sent requests cannot
 be recalled. Bootstrap-subject tokens still require the configured bootstrap trust anchor.
 The outage continuation described below applies only when the caller and route are eligible.
 
@@ -176,7 +230,8 @@ The outage continuation described below applies only when the caller and route a
 | Snapshot-backed direct A2A `POST /a2a/{name}/invoke` and `POST /a2a/{name}/jsonrpc` | A single generation supplies the caller and Agent. After request preparation, the gateway reauthenticates against the current generation and compares its Agent registration before outbound HTTP. | A running instance can use its last successful generation within the configured outage window while the upstream remains reachable. A missing or expired snapshot returns HTTP 503. If the dispatch check observes a loss of access or a changed registration, it returns HTTP 409. |
 | Legacy direct and MCP A2A, and A2A management | Legacy invocation rereads the authoritative Agent before dispatch. Management continues to use the database. | These paths depend on the database. A failed registration read stops legacy invocation. |
 | MCP Apps / AppBridge sessions | Creation, lookup and lifecycle transitions use the session store, including database-backed coordination of initialization. | Session operations can fail when the database is unavailable; the audit queue does not make session state available offline. |
-| Snapshot-backed LLM inference and Realtime | Eligible requests use a verified in-memory routing and authorization generation. Usage and cost records are queued for background persistence with the price captured for the attempt. | An already running instance can serve eligible requests within the snapshot outage window while the upstream is reachable. A full usage queue or exhausted retries drops accounting records; see [LLM registry operations](llm-registry.md). |
+| LLM inference and Realtime, `memory` | Use the verified snapshot for routing and human delegation. Queue billing records for delivery. | Eligible requests can continue within the outage window if other dependencies are available. A full in-memory queue or exhausted retries can lose billing records. See [billing delivery and replay](llm-registry.md#billing-delivery-and-local-replay). |
+| LLM inference and Realtime, `database` | Use the verified snapshot for routing and the primary for shared reservations and settlement. | An attempt requiring admission returns HTTP 503 without dispatch if the gateway cannot verify the reservation. See [settlement recovery](llm-replica-contract.md#database-accounting). |
 
 Optional MCP data-plane audit and direct A2A invocation audit also enqueue writes off the request
 path. Full queues and exhausted retries discard records; management audit keeps its existing

@@ -11,10 +11,13 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Executor;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 
 /** Only the gateway key and numeric measurements survive transport completion. */
 final class LlmUsageAttempt {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private static final System.Logger LOG = System.getLogger(LlmUsageAttempt.class.getName());
     private static final RequestBinding<RoutedAttempt> ROUTE = new RequestBinding<>();
     private static final Pattern TRACE_MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.:/-]{0,254}");
@@ -259,10 +262,15 @@ final class LlmUsageAttempt {
                 503, "server_error", "usage_unavailable", null, "Usage accounting is temporarily unavailable.");
     }
 
-    synchronized LlmSseSummary beginSse() {
-        if (span == null) return null;
-        sse = new LlmSseSummary();
-        return sse;
+    LlmSseSummary beginSse() {
+        lock.lock();
+        try {
+            if (span == null) return null;
+            sse = new LlmSseSummary();
+            return sse;
+        } finally {
+            lock.unlock();
+        }
     }
 
     void dispatched() {
@@ -273,16 +281,31 @@ final class LlmUsageAttempt {
         if (firstContent == null) firstContent = System.nanoTime() - started;
     }
 
-    synchronized void expectChat(JsonNode body, String model, boolean azure) {
-        estimator = LlmUsageEstimator.chat(body, model, azure);
+    void expectChat(JsonNode body, String model, boolean azure) {
+        lock.lock();
+        try {
+            estimator = LlmUsageEstimator.chat(body, model, azure);
+        } finally {
+            lock.unlock();
+        }
     }
 
-    synchronized void observedChat(JsonNode message) {
-        if (estimator != null) estimator.observe(message);
+    void observedChat(JsonNode message) {
+        lock.lock();
+        try {
+            if (estimator != null) estimator.observe(message);
+        } finally {
+            lock.unlock();
+        }
     }
 
-    private synchronized LlmUsageStore.Counts finalCounts(LlmUsageStore.Counts reported) {
-        return reported != null || !dispatched || estimator == null ? reported : estimator.counts();
+    private LlmUsageStore.Counts finalCounts(LlmUsageStore.Counts reported) {
+        lock.lock();
+        try {
+            return reported != null || !dispatched || estimator == null ? reported : estimator.counts();
+        } finally {
+            lock.unlock();
+        }
     }
 
     void finish(LlmStreamOutcome outcome, LlmUsageStore.Counts counts, Executor executor) {
@@ -327,9 +350,12 @@ final class LlmUsageAttempt {
 
     private void finishSpan(LlmStreamOutcome outcome, LlmUsageStore.Counts counts, Long first) {
         TelemetryTracer.SpanScope active;
-        synchronized (this) {
+        lock.lock();
+        try {
             active = span;
             span = null;
+        } finally {
+            lock.unlock();
         }
         if (active == null) return;
         try (active) {

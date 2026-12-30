@@ -206,6 +206,23 @@ final class JdbcLlmBudgetBalances {
             BigDecimal terminal,
             boolean mayHaveConditional)
             throws SQLException {
+        settle(key, caller, provider, member, admitted, currency, hold, terminal, mayHaveConditional, null);
+    }
+
+    record SpendUpdate(String state, BigDecimal estimated) {}
+
+    void settle(
+            LlmUsageStore.Key key,
+            String caller,
+            String provider,
+            String member,
+            long admitted,
+            Currency currency,
+            BigDecimal hold,
+            BigDecimal terminal,
+            boolean mayHaveConditional,
+            SpendUpdate spend)
+            throws SQLException {
         if (LlmRegistry.PLATFORM.equals(team)) return;
         var args = new ArrayList<Object>(List.of(
                 admitted,
@@ -242,8 +259,20 @@ final class JdbcLlmBudgetBalances {
             }
         }
         sql.append(")").append(guard(args));
+        if (spend != null) {
+            // Keep two sequential statements: the marker guard must observe the quote update.
+            sql.insert(0, JdbcLlmSpendStore.UPDATE_QUOTE + "; ");
+            args.addAll(0, java.util.Arrays.asList(spend.state(), spend.estimated(), key.requestId(), key.attempt()));
+        }
         try (var s = statement(c, sql.toString(), args.toArray())) {
-            s.executeUpdate();
+            if (spend == null) {
+                s.executeUpdate();
+                return;
+            }
+            if (s.execute() || s.getUpdateCount() != 1) throw new SQLException("Invalid LLM spend update result");
+            // A cold or untracked projection legitimately updates zero rows. A missing result is -1.
+            if (s.getMoreResults() || s.getUpdateCount() < 0)
+                throw new SQLException("Missing LLM balance update result");
         }
     }
 }

@@ -29,6 +29,71 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmLocalVideoStoreTest {
+    private static LlmJobStore.Entry video(String team, String upstream) {
+        return new LlmJobStore.Entry(
+                "video-id",
+                "video",
+                team,
+                "caller",
+                "video",
+                "model",
+                "provider",
+                0,
+                "cogvideox-3",
+                upstream,
+                Map.of(),
+                1L,
+                0,
+                new LlmJobStore.Snapshot("{}", "queued", false, null, null, null, null));
+    }
+
+    @Test
+    void failedSubmissionAndRemovedDurableBindingCannotPublishVideoProgress() throws Exception {
+        String url = "jdbc:h2:mem:removed-video-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        try (var backend = new JdbcStorageBackend(LlmSnapshotCallerTest.config(url), cipher);
+                var queue = new LlmResourceWriteQueue(2, Duration.ofSeconds(5))) {
+            var entry = video("team", "native-id");
+            var videos = new AtomicReference<Map<String, LlmJobStore.Entry>>(Map.of());
+            var local = new LlmLocalVideoStore(backend.stores().require(LlmJobStore.class), queue, videos::get, () -> {
+                throw new AssertionError("A different resource kind must be rejected before authorization");
+            });
+            var released = local.reserve();
+            released.close();
+            assertThatThrownBy(() -> local.insert(entry, released))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("Reservation");
+            assertThat(local.findBound("team", "video", entry.id())).isEmpty();
+
+            // The published generation still refers to a binding no longer present in JDBC.
+            videos.set(Map.of(entry.id(), entry));
+            assertThat(local.findBound("team", "batch", entry.id())).isEmpty();
+            assertThat(local.find("team", "caller", "batch", entry.id())).isEmpty();
+            assertThat(local.bindingConfirmed(video("foreign", "native-id"))).isFalse();
+            assertThat(local.bindingConfirmed(video("team", "other"))).isFalse();
+            try (var ticket = local.reserve()) {
+                assertThatThrownBy(() -> local.insert(video("team", "other"), ticket))
+                        .isInstanceOf(IllegalStateException.class);
+            }
+            var progress = new LlmJobStore.Snapshot("{}", "in_progress", false, null, null, null, null);
+            assertThatThrownBy(() -> local.update(entry, progress, released))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("Reservation");
+            assertThat(local.findBound("team", "video", entry.id())).contains(entry);
+
+            var drained = new CountDownLatch(1);
+            try (var update = local.reserve();
+                    var barrier = local.reserve()) {
+                local.update(entry, progress, update);
+                barrier.submit(drained::countDown);
+            }
+            assertThat(drained.await(5, TimeUnit.SECONDS)).isTrue();
+            videos.set(Map.of());
+            assertThat(local.findBound("team", "video", entry.id())).isEmpty();
+            assertThat(local.bindingConfirmed(entry)).isFalse();
+        }
+    }
+
     @Test
     void videoBindingSurvivesOutageAndReplaysBeforeSnapshotReconciliation() throws Exception {
         String url = "jdbc:h2:mem:video-snapshot-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
@@ -112,6 +177,22 @@ class LlmLocalVideoStoreTest {
                 assertThat(local.find(team, token.jti(), "video", entry.id())).contains(entry);
                 assertThat(local.find(team, "foreign", "video", entry.id())).isEmpty();
                 var finished = new LlmJobStore.Snapshot("{}", "completed", true, null, null, null, null);
+                var foreign = video("foreign", "native-id");
+                var rebound = video(team, "other");
+                assertThat(local.bindingConfirmed(foreign)).isFalse();
+                assertThat(local.bindingConfirmed(rebound)).isFalse();
+                try (var ticket = local.reserve()) {
+                    assertThatThrownBy(() -> local.insert(rebound, ticket)).isInstanceOf(IllegalStateException.class);
+                    assertThatThrownBy(() -> local.update(foreign, finished, ticket))
+                            .isInstanceOf(IllegalStateException.class)
+                            .hasMessageContaining("ownership");
+                }
+                var released = local.reserve();
+                released.close();
+                assertThatThrownBy(() -> local.update(entry, finished, released))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("Reservation");
+                assertThat(local.findBound(team, "video", entry.id())).contains(entry);
                 try (var ticket = local.reserve()) {
                     assertThat(local.update(entry, finished, ticket).snapshot().terminal())
                             .isTrue();
