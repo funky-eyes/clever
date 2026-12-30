@@ -112,13 +112,22 @@ final class LlmRequestExplanation {
     }
 
     List<LlmRegistry.Route> filter(List<LlmRegistry.Route> routes, Predicate<LlmRegistry.Route> eligible, String code) {
-        return routes.stream()
-                .filter(route -> {
-                    if (eligible.test(route)) return true;
-                    skip(route, code);
-                    return false;
-                })
-                .toList();
+        // Most eligible pools pass every check. Copy only on the first exclusion.
+        ArrayList<LlmRegistry.Route> kept = null;
+        int index = 0;
+        for (var route : routes) {
+            if (!eligible.test(route)) {
+                if (kept == null) {
+                    kept = new ArrayList<>(routes.size());
+                    for (int i = 0; i < index; i++) kept.add(routes.get(i));
+                }
+                skip(route, code);
+            } else if (kept != null) {
+                kept.add(route);
+            }
+            index++;
+        }
+        return List.copyOf(kept == null ? routes : kept);
     }
 
     void attemptFailure(int ordinal, Exception failure) {

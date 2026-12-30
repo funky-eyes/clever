@@ -31,18 +31,19 @@ final class NettyRequestAdapter {
             if (!TransportHeaderPolicy.exposeToApplication(name)) return;
             headers.computeIfAbsent(name, ignored -> new ArrayList<>()).add(entry.getValue());
         });
-        byte[] body = new byte[request.content().readableBytes()];
-        request.content().getBytes(request.content().readerIndex(), body);
+        // Use the individual readable views. Asking a composite for a single NIO buffer can coalesce it first.
         return new GatewayRequest(
                 request.method().name(),
                 target.path(),
                 target.query(),
                 headers,
-                body,
                 remoteAddress,
                 Map.of(),
                 null,
                 requestAborted,
-                target.rawPath());
+                target.rawPath(),
+                null,
+                null,
+                GatewayRequest.Body.fromBuffers(request.content().nioBuffers()));
     }
 }

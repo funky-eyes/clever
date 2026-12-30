@@ -4,6 +4,7 @@ import icu.funkye.clever.auth.Principal;
 
 import java.net.SocketAddress;
 import java.net.URLDecoder;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -17,14 +18,79 @@ public record GatewayRequest(
         String path,
         String query,
         Map<String, List<String>> headers,
-        byte[] body,
         SocketAddress remoteAddress,
         Map<String, String> pathParams,
         Principal principal,
         RequestAbortSignal requestAborted,
         String rawPath,
         List<String> transportForwardedFor,
-        List<String> transportHosts) {
+        List<String> transportHosts,
+        Body payload) {
+
+    /** Only these sources may create the request-owned array. No caller can supply an aliased result. */
+    public sealed interface Body {
+        byte[] copy();
+
+        /** The source buffers need to remain valid only until the request constructor returns. */
+        static Body fromBuffers(ByteBuffer[] buffers) {
+            return new Segments(buffers);
+        }
+    }
+
+    private record Bytes(byte[] data) implements Body {
+        @Override
+        public byte[] copy() {
+            return data.clone();
+        }
+    }
+
+    private record Segments(ByteBuffer[] buffers) implements Body {
+        @Override
+        public byte[] copy() {
+            int length = 0;
+            for (var buffer : buffers) length = Math.addExact(length, buffer.remaining());
+            byte[] result = new byte[length];
+            int offset = 0;
+            for (var buffer : buffers) {
+                int count = buffer.remaining();
+                buffer.get(buffer.position(), result, offset, count);
+                offset += count;
+            }
+            return result;
+        }
+    }
+
+    public byte[] body() {
+        return ((Bytes) payload).data();
+    }
+
+    public GatewayRequest(
+            String method,
+            String path,
+            String query,
+            Map<String, List<String>> headers,
+            byte[] body,
+            SocketAddress remoteAddress,
+            Map<String, String> pathParams,
+            Principal principal,
+            RequestAbortSignal requestAborted,
+            String rawPath,
+            List<String> transportForwardedFor,
+            List<String> transportHosts) {
+        this(
+                method,
+                path,
+                query,
+                headers,
+                remoteAddress,
+                pathParams,
+                principal,
+                requestAborted,
+                rawPath,
+                transportForwardedFor,
+                transportHosts,
+                new Bytes(body));
+    }
 
     public GatewayRequest(
             String method,
@@ -127,7 +193,7 @@ public record GatewayRequest(
                 : List.copyOf(transportForwardedFor);
         transportHosts = transportHosts == null ? headers.getOrDefault("host", List.of()) : List.copyOf(transportHosts);
         rawPath = rawPath == null ? path : rawPath;
-        body = body.clone();
+        payload = new Bytes(payload.copy());
         pathParams = Map.copyOf(pathParams);
         principal = principal == null ? Principal.anonymous() : principal;
         requestAborted = requestAborted == null ? RequestAbortSignal.NONE : requestAborted;
@@ -139,14 +205,14 @@ public record GatewayRequest(
                 canonicalPath,
                 query,
                 headers,
-                body,
                 remoteAddress,
                 Map.of(),
                 principal,
                 requestAborted,
                 canonicalPath,
                 transportForwardedFor,
-                transportHosts);
+                transportHosts,
+                payload);
     }
 
     public GatewayRequest withPathParams(Map<String, String> params) {
@@ -155,14 +221,14 @@ public record GatewayRequest(
                 path,
                 query,
                 headers,
-                body,
                 remoteAddress,
                 params,
                 principal,
                 requestAborted,
                 rawPath,
                 transportForwardedFor,
-                transportHosts);
+                transportHosts,
+                payload);
     }
 
     public GatewayRequest withPrincipal(Principal value) {
@@ -171,14 +237,14 @@ public record GatewayRequest(
                 path,
                 query,
                 headers,
-                body,
                 remoteAddress,
                 pathParams,
                 value,
                 requestAborted,
                 rawPath,
                 transportForwardedFor,
-                transportHosts);
+                transportHosts,
+                payload);
     }
 
     public GatewayRequest withHeaders(Map<String, List<String>> value) {
@@ -187,14 +253,14 @@ public record GatewayRequest(
                 path,
                 query,
                 value,
-                body,
                 remoteAddress,
                 pathParams,
                 principal,
                 requestAborted,
                 rawPath,
                 transportForwardedFor,
-                transportHosts);
+                transportHosts,
+                payload);
     }
 
     public String header(String name) {
@@ -232,7 +298,7 @@ public record GatewayRequest(
     }
 
     public String bodyUtf8() {
-        return new String(body, StandardCharsets.UTF_8);
+        return new String(body(), StandardCharsets.UTF_8);
     }
 
     private static String decode(String value) {

@@ -44,9 +44,20 @@ final class LlmTargetSelection {
             long output) {
         if (routes.isEmpty()) return routes;
         var strategy = routes.getFirst().strategy();
-        if (strategy == RoutingStrategy.FAILOVER)
-            return routes.stream().sorted(TIER_ORDER).toList();
         if (strategy.usesSignals()) return scored(routes, signals, input, output);
+        int tierId = routes.getFirst().priorityTier();
+        boolean singleTier = true;
+        for (var route : routes) {
+            if (route.priorityTier() != tierId) {
+                singleTier = false;
+                break;
+            }
+        }
+        if (strategy == RoutingStrategy.FAILOVER)
+            return singleTier
+                    ? List.copyOf(routes)
+                    : routes.stream().sorted(TIER_ORDER).toList();
+        if (singleTier) return orderTier(List.copyOf(routes), strategy, callerId, sessionHeaders);
         var tiers = new java.util.TreeMap<Integer, List<Route>>(Comparator.reverseOrder());
         for (var route : routes)
             tiers.computeIfAbsent(route.priorityTier(), ignored -> new ArrayList<>())
@@ -138,23 +149,21 @@ final class LlmTargetSelection {
     }
 
     private int weightedRoundRobin(List<Route> routes) {
+        var first = routes.getFirst();
+        var members = new ArrayList<Member>(routes.size());
+        int total = 0;
+        for (var route : routes) {
+            members.add(new Member(route.providerId(), route.weight()));
+            total += route.weight();
+        }
+        var pool = new Pool(first.modelId(), first.modelVersion(), members);
         lock.lock();
         try {
-            var first = routes.getFirst();
-            var pool = new Pool(
-                    first.modelId(),
-                    first.modelVersion(),
-                    routes.stream()
-                            .map(route -> new Member(route.providerId(), route.weight()))
-                            .toList());
             var current = scores.computeIfAbsent(pool, ignored -> new int[routes.size()]);
             if (scores.size() > MAX_SCHEDULES) scores.pollFirstEntry();
             int selected = 0;
-            int total = 0;
-            for (int i = 0; i < routes.size(); i++) {
-                int weight = routes.get(i).weight();
-                total += weight;
-                current[i] += weight;
+            for (int i = 0; i < current.length; i++) {
+                current[i] += members.get(i).weight();
                 if (current[i] > current[selected]) selected = i;
             }
             current[selected] -= total;

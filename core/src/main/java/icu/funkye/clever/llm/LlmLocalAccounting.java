@@ -40,7 +40,7 @@ final class LlmLocalAccounting extends LlmAccountingStrategy {
         this.durable = durable;
         this.jdbc = new LlmJdbcUsageEventConsumer(durable);
         this.publisher = supplied == null
-                ? queue.batchPublisher(this::deliver, this::deliverBatch)
+                ? localPublisher(queue)
                 : event -> {
                     try {
                         if (event instanceof LlmUsageEvent.AttemptCompleted attempt) budgets.writing(attempt.key());
@@ -51,6 +51,14 @@ final class LlmLocalAccounting extends LlmAccountingStrategy {
                     queue.drop();
                     return false;
                 };
+    }
+
+    private LlmUsageEventPublisher localPublisher(LlmUsageWriteQueue queue) {
+        // Keep unsupported events out of otherwise valid batches. Both publishers
+        // use the same request group, capacity and retry policy.
+        var batches = queue.batchPublisher(this::deliver, this::deliverBatch);
+        var individual = queue.publisher(this::deliver);
+        return event -> (JdbcLlmUsageStore.batchable(event) ? batches : individual).publish(event);
     }
 
     LlmLocalBudgetAdmission budgets() {
@@ -119,7 +127,6 @@ final class LlmLocalAccounting extends LlmAccountingStrategy {
     }
 
     private boolean deliverBatch(List<LlmUsageEvent> events) throws SQLException {
-        if (!events.stream().allMatch(JdbcLlmUsageStore::batchable)) return false;
         boolean priced = false;
         for (var event : events) {
             if (event instanceof LlmUsageEvent.AttemptCompleted attempt) {

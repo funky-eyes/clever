@@ -798,18 +798,34 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         }
     }
 
-    static List<PassthroughMount> passthroughMounts(Connection c, String team) throws SQLException {
-        String sql = "SELECT m.id,m.name," + MODEL_VERSION + "," + PASSTHROUGH_MATCH + MODEL_SOURCE
-                + " WHERE m.team_id=? AND " + MODEL_ENABLED
-                + " AND COALESCE(s.capability,m.capability)='passthrough' AND " + PASSTHROUGH_MATCH + " IS NOT NULL"
-                + " ORDER BY m.id";
-        var mounts = new ArrayList<PassthroughMount>();
-        try (var s = prepare(c, sql, team);
-                var r = s.executeQuery()) {
-            while (r.next()) {
-                var match = LlmPassthroughMatch.fromStorage(r.getString(4));
-                mounts.add(new PassthroughMount(r.getString(1), r.getString(2), r.getLong(3), match));
+    private static final String PASSTHROUGH_MOUNTS = "SELECT m.id,m.name," + MODEL_VERSION + "," + PASSTHROUGH_MATCH
+            + ",m.team_id" + MODEL_SOURCE
+            + " WHERE " + MODEL_ENABLED
+            + " AND COALESCE(s.capability,m.capability)='passthrough' AND " + PASSTHROUGH_MATCH + " IS NOT NULL";
+
+    private static PassthroughMount readMount(ResultSet row) throws SQLException {
+        return new PassthroughMount(
+                row.getString(1), row.getString(2), row.getLong(3), LlmPassthroughMatch.fromStorage(row.getString(4)));
+    }
+
+    static Map<String, List<PassthroughMount>> snapshotMounts(Connection c) throws SQLException {
+        var mounts = new java.util.HashMap<String, List<PassthroughMount>>();
+        try (var s = c.prepareStatement(PASSTHROUGH_MOUNTS + " ORDER BY m.team_id,m.id");
+                var rows = s.executeQuery()) {
+            while (rows.next()) {
+                mounts.computeIfAbsent(rows.getString(5), ignored -> new ArrayList<>())
+                        .add(readMount(rows));
             }
+        }
+        mounts.replaceAll((team, values) -> List.copyOf(values));
+        return mounts;
+    }
+
+    static List<PassthroughMount> passthroughMounts(Connection c, String team) throws SQLException {
+        var mounts = new ArrayList<PassthroughMount>();
+        try (var s = prepare(c, PASSTHROUGH_MOUNTS + " AND m.team_id=? ORDER BY m.id", team);
+                var rows = s.executeQuery()) {
+            while (rows.next()) mounts.add(readMount(rows));
         }
         return List.copyOf(mounts);
     }

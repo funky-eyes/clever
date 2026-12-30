@@ -4,6 +4,7 @@ import icu.funkye.clever.llm.LlmBudgetTags;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmSpendStore.Budget;
+import icu.funkye.clever.llm.LlmSpendStore.Scope;
 import icu.funkye.clever.llm.LlmUsageEvent;
 import icu.funkye.clever.llm.LlmUsageEvent.AttemptCompleted;
 import icu.funkye.clever.llm.LlmUsageEvent.ExplanationCreated;
@@ -15,7 +16,10 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.TreeMap;
 
 import static icu.funkye.clever.persistence.jdbc.JdbcLlmSpendStore.statement;
@@ -104,20 +108,14 @@ final class PostgresLlmUsageBatch {
             }
             if (!explanations.isEmpty()) insertExplanations(c, explanations, clock);
             // Acquire policy locks late and in stable team order. A policy change forces a full rollback.
-            var scopedTeams = new java.util.HashSet<String>();
-            for (var team : totals.entrySet()) {
-                var budget = JdbcLlmSpendStore.lockBatch(c, team.getKey());
-                if (budget == null) {
+            if (!totals.isEmpty()) {
+                var budgets = JdbcLlmSpendStore.lockBatch(c, totals.keySet());
+                if (budgets == null) {
                     c.rollback();
                     return false;
                 }
-                if (budget.scoped()) scopedTeams.add(team.getKey());
-                for (var currency : team.getValue().entrySet()) {
-                    if (budget.terms().currency().name().equals(currency.getKey()))
-                        addSettled(c, team.getKey(), budget.terms(), currency.getValue());
-                }
+                addSettled(c, budgets, totals, charges);
             }
-            if (!scopedTeams.isEmpty()) addScoped(c, scopedTeams, charges);
             c.commit();
             return true;
         } catch (SQLException | RuntimeException failure) {
@@ -126,28 +124,61 @@ final class PostgresLlmUsageBatch {
         }
     }
 
-    private static void addSettled(Connection c, String team, Budget budget, Total total) throws SQLException {
-        // A batch spanning a rollover invalidates the projection rather than assigning old charges
-        // to a new window. Memory admissions never increment database pending_amount.
+    private record Subject(String team, String scope, String target, String currency, long version) {}
+
+    private static void addSettled(
+            Connection c,
+            JdbcLlmSpendStore.BatchBudget budgets,
+            TreeMap<String, TreeMap<String, Total>> totals,
+            List<Charge> charges)
+            throws SQLException {
+        var deltas = new HashMap<Subject, Total>();
+        var missing = new TreeMap<String, Total>();
+        totals.forEach((team, currencies) -> {
+            var budget = budgets.terms().get(team);
+            var currency = budget.currency().name();
+            var total = currencies.get(currency);
+            if (total != null) {
+                missing.put(team, total);
+                deltas.put(new Subject(team, "TEAM", StableKeyHash.sha256(team), currency, budget.version()), total);
+            }
+        });
+        if (!budgets.warmScopes().isEmpty()) addScoped(deltas, budgets.warmScopes(), charges);
+        if (deltas.isEmpty()) return;
+
+        // One atomic update under all the team policy locks. Never initialize cold scoped balances
+        // from a partial ledger, advance pending holds or carry an old charge across a rollover.
+        String sql =
+                """
+                WITH updated AS (
+                    UPDATE clever_llm_budget_balance AS b
+                    SET settled_amount=b.settled_amount+d.amount,
+                        policy_version=CASE WHEN b.starts_at_ms<=d.first_ms AND b.resets_at_ms>d.last_ms
+                                            THEN b.policy_version ELSE 0 END
+                    FROM (VALUES %s) AS d(team,scope,target,currency,version,amount,first_ms,last_ms)
+                    WHERE b.team_id=d.team AND b.scope_kind=d.scope AND b.target_key=d.target AND b.currency=d.currency
+                      AND b.policy_version<>0 AND (d.scope<>'TEAM' OR b.policy_version=d.version)
+                    RETURNING b.team_id,b.scope_kind
+                )
+                SELECT team_id FROM updated WHERE scope_kind='TEAM'
+                """
+                        .formatted(rows(deltas.size(), "(?,?,?,?,?,?,?,?)"));
+        var args = new ArrayList<Object>(8 * deltas.size());
+        deltas.forEach((k, v) -> Collections.addAll(
+                args, k.team(), k.scope(), k.target(), k.currency(), k.version(), v.amount, v.first, v.last));
+        try (var s = statement(c, sql, args.toArray());
+                var r = s.executeQuery()) {
+            while (r.next()) missing.remove(r.getString(1));
+        }
+        for (var entry : missing.entrySet()) {
+            var team = entry.getKey();
+            rebuild(c, team, budgets.terms().get(team), entry.getValue());
+        }
+    }
+
+    private static void rebuild(Connection c, String team, Budget budget, Total total) throws SQLException {
         var target = StableKeyHash.sha256(team);
         var currency = budget.currency().name();
-        try (var s = statement(
-                c,
-                """
-                UPDATE clever_llm_budget_balance
-                SET settled_amount=settled_amount+?,
-                    policy_version=CASE WHEN starts_at_ms<=? AND resets_at_ms>? THEN policy_version ELSE 0 END
-                WHERE team_id=? AND scope_kind='TEAM' AND target_key=? AND currency=? AND policy_version=?
-                """,
-                total.amount,
-                total.first,
-                total.last,
-                team,
-                target,
-                currency,
-                budget.version())) {
-            if (s.executeUpdate() == 1) return;
-        }
         // The locked policy serializes rebuilds with other writers. This transaction's new spend
         // is already in the ledger, so replace the totals without adding this batch a second time.
         var window = budget.period().window(total.last, budget.timezone());
@@ -175,18 +206,16 @@ final class PostgresLlmUsageBatch {
         }
     }
 
-    private record Subject(String team, String scope, String target, String currency) {}
-
-    private static void addScoped(Connection c, java.util.Set<String> scopedTeams, List<Charge> charges)
-            throws SQLException {
-        var totals = new java.util.HashMap<Subject, Total>();
+    private static void addScoped(
+            Map<Subject, Total> totals, Map<String, EnumSet<Scope>> warmScopes, List<Charge> charges) {
         for (var charge : charges) {
             var a = charge.attempt();
             var model = a.model();
             var team = model.teamId();
-            if (!scopedTeams.contains(team)) continue;
+            var scopes = warmScopes.get(team);
+            if (scopes == null) continue;
             var currency = a.pricing().price().currency().name();
-            for (var scope : icu.funkye.clever.llm.LlmSpendStore.Scope.values()) {
+            for (var scope : scopes) {
                 String subject =
                         switch (scope) {
                             case CALLER -> a.credentialId();
@@ -195,28 +224,10 @@ final class PostgresLlmUsageBatch {
                         };
                 if (subject != null)
                     totals.computeIfAbsent(
-                                    new Subject(team, scope.name(), StableKeyHash.sha256(subject), currency),
+                                    new Subject(team, scope.name(), StableKeyHash.sha256(subject), currency, 0),
                                     ignored -> new Total())
                             .add(charge);
             }
-        }
-        // Only update existing projections. A cold scoped balance must be rebuilt from the entire
-        // ledger on first admission, not initialized to just this batch. Pending holds are independent.
-        String sql =
-                """
-            UPDATE clever_llm_budget_balance AS b
-            SET settled_amount=b.settled_amount+d.amount,
-                policy_version=CASE WHEN b.starts_at_ms<=d.first_ms AND b.resets_at_ms>d.last_ms THEN b.policy_version ELSE 0 END
-            FROM (VALUES %s) AS d(team,scope,target,currency,amount,first_ms,last_ms)
-            WHERE b.team_id=d.team AND b.scope_kind=d.scope AND b.target_key=d.target AND b.currency=d.currency
-              AND b.policy_version<>0
-            """
-                        .formatted(rows(totals.size(), "(?,?,?,?,?,?,?)"));
-        var args = new ArrayList<Object>();
-        totals.forEach((k, v) ->
-                Collections.addAll(args, k.team(), k.scope(), k.target(), k.currency(), v.amount, v.first, v.last));
-        try (var s = statement(c, sql, args.toArray())) {
-            s.executeUpdate();
         }
     }
 

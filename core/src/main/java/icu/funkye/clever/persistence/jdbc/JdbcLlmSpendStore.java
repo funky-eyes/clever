@@ -17,9 +17,13 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 final class JdbcLlmSpendStore implements LlmSpendStore {
@@ -428,23 +432,55 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         return shared ? lockBudgetRows(c, team, caller, provider, admission) : BudgetLocks.EXCLUSIVE;
     }
 
-    // The existing shared team fence followed by the policy lock also serializes database-mode admissions.
-    record BatchBudget(Budget terms, boolean scoped) {}
+    record BatchBudget(Map<String, Budget> terms, Map<String, EnumSet<Scope>> warmScopes) {}
 
-    static BatchBudget lockBatch(Connection c, String team) throws SQLException {
-        var locked = lockActiveTeamBudget(c, team, true, true);
-        if (locked == null || locked.conditional()) return null;
-        // Threshold crossings have per-receipt effects. Keep them on the existing alert path.
-        if (locked.scoped()) {
-            try (var s = statement(
-                            c,
-                            "SELECT 1 FROM clever_llm_scoped_budget WHERE team_id=? AND daily_limit IS NOT NULL AND thresholds<>'' LIMIT 1",
-                            team);
-                    var row = s.executeQuery()) {
-                if (row.next()) return null;
+    // PG JDBC sends the three statements in one round trip. Do not fold them into a single query:
+    // after each lock wait, READ COMMITTED must see the preceding writer's policy or new projection.
+    // Conditional rules and alert thresholds need the per-receipt path for the entire transaction.
+    static BatchBudget lockBatch(Connection c, Set<String> teams) throws SQLException {
+        String ids = String.join(",", Collections.nCopies(teams.size(), "?"));
+        String sql = "SELECT id FROM clever_team WHERE id IN (" + ids + ") ORDER BY id FOR SHARE; "
+                + BUDGET_COLUMNS
+                + """
+                , b.team_id
+                FROM clever_llm_team_budget b
+                WHERE b.team_id IN (%1$s) AND b.daily_limit IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM clever_llm_conditional_budget a
+                                  WHERE a.team_id=b.team_id AND a.spend_limit IS NOT NULL)
+                  AND NOT EXISTS (SELECT 1 FROM clever_llm_scoped_budget s
+                                  WHERE s.team_id=b.team_id AND s.daily_limit IS NOT NULL AND s.thresholds<>'')
+                ORDER BY b.team_id FOR UPDATE OF b;
+                SELECT DISTINCT team_id,scope_kind FROM clever_llm_budget_balance
+                WHERE team_id IN (%1$s) AND scope_kind IN ('CALLER','MEMBER','PROVIDER') AND policy_version<>0
+                """
+                        .formatted(ids);
+        var args = new ArrayList<>(teams);
+        args.addAll(teams);
+        args.addAll(teams);
+        try (var s = statement(c, sql, args.toArray())) {
+            if (!s.execute()) throw new SQLException("Missing LLM team lock result");
+            try (var row = s.getResultSet()) {
+                var locked = new HashSet<String>();
+                while (row.next()) locked.add(row.getString(1));
+                if (!teams.equals(locked)) throw new NoSuchElementException();
             }
+            if (!s.getMoreResults()) throw new SQLException("Missing LLM budget lock result");
+            var terms = new HashMap<String, Budget>();
+            try (var row = s.getResultSet()) {
+                while (row.next())
+                    terms.put(row.getString(9), readTeamBudget(row).terms());
+            }
+            if (!teams.equals(terms.keySet())) return null;
+            if (!s.getMoreResults()) throw new SQLException("Missing LLM scoped projection result");
+            var scopes = new HashMap<String, EnumSet<Scope>>();
+            try (var row = s.getResultSet()) {
+                while (row.next()) {
+                    scopes.computeIfAbsent(row.getString(1), ignored -> EnumSet.noneOf(Scope.class))
+                            .add(Scope.valueOf(row.getString(2)));
+                }
+            }
+            return new BatchBudget(terms, scopes);
         }
-        return new BatchBudget(locked.team().terms(), locked.scoped());
     }
 
     private static boolean pgjdbc(Connection c) throws SQLException {

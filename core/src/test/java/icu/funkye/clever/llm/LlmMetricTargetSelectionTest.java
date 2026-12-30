@@ -15,6 +15,26 @@ class LlmMetricTargetSelectionTest {
     private final LlmTargetSelection selection = new LlmTargetSelection();
 
     @Test
+    void reusesAnUnchangedImmutableTierWithoutChangingFallbackOrSessionValidation() {
+        var a = route("a", 0, ROUND_ROBIN, 1);
+        var b = route("b", 1, ROUND_ROBIN, 1);
+        var c = route("c", 2, ROUND_ROBIN, 1);
+        var tier = List.of(a, b, c);
+        var trace = new LlmRequestExplanation("request", null);
+        assertThat(trace.filter(tier, ignored -> true, "unused")).isSameAs(tier);
+        assertThat(trace.filter(tier, route -> route != b, "blocked")).containsExactly(a, c);
+        assertThat(trace.filter(tier, route -> false, "blocked")).isEmpty();
+        assertThat(selection.order(tier, "caller", List.of())).isSameAs(tier);
+        assertThat(selection.order(tier, "caller", List.of())).containsExactly(b, a, c);
+        assertThat(selection.order(tier, "caller", List.of())).containsExactly(c, a, b);
+        assertThat(tier).containsExactly(a, b, c);
+        var singleton = List.of(route("only", 0, CONSISTENT_HASH, 1));
+        assertThatThrownBy(() -> selection.order(singleton, "caller", List.of("invalid header")))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        assertThat(selection.order(singleton, "caller", List.of("ok"))).isSameAs(singleton);
+    }
+
+    @Test
     void usesExactEstimatedCostAndRejectsIncomparableQuotes() {
         var a = route("a", 0, LEAST_COST, 1);
         var b = route("b", 1, LEAST_COST, 1);

@@ -52,8 +52,33 @@ public final class JdbcLlmRouteSnapshot {
         this.backgroundHealth = Map.copyOf(backgroundHealth);
     }
 
+    private record Registration(String id, String team, String name) {}
+
+    // Group by byte-exact identifiers, even if the database uses a case-insensitive collation.
+    // A typed array preserves arbitrary model IDs, including punctuation. Keep the joined token
+    // for the exact Java equality check used on all three databases.
+    private static final String ACTIVE_GRANTS =
+            """
+            FROM clever_llm_token_model g
+            JOIN clever_api_token t ON t.jti=g.token_id
+            WHERE t.revoked_at IS NULL AND t.suspended=FALSE AND t.expires_at>?
+            """;
+    private static final String GROUPED_GRANTS =
+            """
+            SELECT g.token_id COLLATE "C",g.team_id COLLATE "C",array_agg(g.model_id),t.jti COLLATE "C"
+            """
+                    + ACTIVE_GRANTS + " GROUP BY 1,2,4";
+    private static final String INDIVIDUAL_GRANTS = "SELECT g.token_id,g.team_id,g.model_id,t.jti " + ACTIVE_GRANTS;
+
+    private static void grant(
+            Map<String, Registration> byId, String team, String id, Map<String, String> aliases, Set<String> ids) {
+        var model = byId.get(id);
+        if (model == null || !model.team().equals(team)) return;
+        aliases.put(model.name(), model.id());
+        ids.add(model.id());
+    }
+
     static JdbcLlmRouteSnapshot load(Connection connection, JdbcLlmRegistry registry) throws SQLException {
-        record Registration(String id, String team, String name) {}
         var registrations = new LinkedHashMap<String, List<String>>();
         var byId = new java.util.HashMap<String, Registration>();
         try (var statement = connection.prepareStatement("SELECT m.team_id,m.name,m.id,s.id FROM clever_llm_model m "
@@ -73,29 +98,28 @@ public final class JdbcLlmRouteSnapshot {
             }
         }
         registrations.replaceAll((team, names) -> List.copyOf(names));
-        var mounts = new LinkedHashMap<String, List<LlmCallerStore.PassthroughMount>>();
-        for (var team : registrations.keySet()) mounts.put(team, JdbcLlmRegistry.passthroughMounts(connection, team));
+        var mounts = JdbcLlmRegistry.snapshotMounts(connection);
         var grants = new LinkedHashMap<Owner, Map<String, String>>();
         var ids = new java.util.LinkedHashSet<String>();
-        try (var statement = connection.prepareStatement(
-                """
-                SELECT g.token_id,g.team_id,g.model_id,t.jti
-                FROM clever_llm_token_model g
-                JOIN clever_api_token t ON t.jti=g.token_id
-                WHERE t.revoked_at IS NULL AND t.suspended=FALSE AND t.expires_at>?
-                """)) {
+        boolean grouped = "PostgreSQL".equals(connection.getMetaData().getDatabaseProductName());
+        try (var statement = connection.prepareStatement(grouped ? GROUPED_GRANTS : INDIVIDUAL_GRANTS)) {
             statement.setLong(1, java.time.Instant.now().getEpochSecond());
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    // Look up the canonical registration once per grant, using exact Java string equality
-                    // for all owner, model and team identifiers. All reads share the enclosing transaction.
-                    var model = byId.get(rows.getString(3));
-                    if (model == null || !model.team().equals(rows.getString(2))) continue;
                     var token = rows.getString(1);
                     if (!token.equals(rows.getString(4))) continue;
-                    grants.computeIfAbsent(new Owner(token, model.team()), ignored -> new LinkedHashMap<>())
-                            .put(model.name(), model.id());
-                    ids.add(model.id());
+                    var team = rows.getString(2);
+                    var aliases = grants.computeIfAbsent(new Owner(token, team), ignored -> new LinkedHashMap<>());
+                    if (!grouped) {
+                        grant(byId, team, rows.getString(3), aliases, ids);
+                        continue;
+                    }
+                    var models = rows.getArray(3);
+                    try {
+                        for (var id : (String[]) models.getArray()) grant(byId, team, id, aliases, ids);
+                    } finally {
+                        models.free();
+                    }
                 }
             }
         }

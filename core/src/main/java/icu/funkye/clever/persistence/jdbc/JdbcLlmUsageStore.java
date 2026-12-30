@@ -847,10 +847,17 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         return PostgresLlmUsageBatch.supports(event);
     }
 
-    /** Only for independent heads of local in-memory delivery groups. False leaves no writes committed. */
+    private static final int BATCH_ROWS = 128;
+
+    /** Up to one batch of independent receipts and their explanations. False leaves no writes committed. */
     public boolean recordBatch(List<LlmUsageEvent> events) throws SQLException {
-        if (events.isEmpty() || events.size() > 128 || !events.stream().allMatch(JdbcLlmUsageStore::batchable))
-            return false;
+        if (events.isEmpty() || events.size() > 2 * BATCH_ROWS) return false;
+        int attempts = 0;
+        for (var event : events) {
+            if (!batchable(event)) return false;
+            if (event instanceof LlmUsageEvent.AttemptCompleted) attempts++;
+        }
+        if (attempts > BATCH_ROWS || events.size() - attempts > BATCH_ROWS) return false;
         try (var c = db.getConnection()) {
             if (!PostgresLlmUsageBatch.write(c, events)) return false;
         }

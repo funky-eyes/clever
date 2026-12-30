@@ -20,7 +20,13 @@ import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.security.SecretCipher;
 import org.junit.jupiter.api.Test;
 
+import javax.sql.DataSource;
+import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -30,6 +36,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -78,6 +85,11 @@ class JdbcLlmBatchTest {
                     var store = new LlmAsyncUsageStore(durable, queue, prices)) {
                 for (int i = 0; i < 128; i++) {
                     var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+                    // An unrelated stream terminal update cannot be inserted as a receipt.
+                    // It must not split the eligible receipts into individual transactions.
+                    if (i == 45)
+                        store.finishGuardedStreamExplanation(
+                                team, UUID.randomUUID().toString(), LlmUsageStore.GuardedStreamOutcome.COMPLETED);
                     assertThat(store.begin(key, "token", model, false, System.currentTimeMillis()))
                             .isTrue();
                     assertThat(store.finish(key, SUCCESS, new LlmUsageStore.Counts(1, 3, null, 4), 10, null))
@@ -284,6 +296,164 @@ class JdbcLlmBatchTest {
                 assertThat(r.getLong(1)).isZero();
             }
         }
+    }
+
+    @Test
+    void postsPairedReceiptsAcrossTeamsWithOneSetOfLocksAndOneWarmBalanceUpdate() throws Exception {
+        String url = System.getenv("CLEVER_TEST_POSTGRES_URL");
+        assumeTrue(url != null && Boolean.parseBoolean(System.getenv("CLEVER_SNAPSHOT_ISOLATED_DB")));
+        var config = new HikariConfig();
+        config.setJdbcUrl(url);
+        config.setUsername(System.getenv("CLEVER_TEST_POSTGRES_USER"));
+        config.setPassword(System.getenv("CLEVER_TEST_POSTGRES_PASSWORD"));
+        try (var db = new HikariDataSource(config)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.POSTGRESQL).migrate();
+            var durable = new JdbcLlmUsageStore(db);
+            var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+            var models = new ArrayList<LlmRegistry.Model>();
+            var usd = LlmSpendStore.Currency.USD;
+            var price = new LlmSpendStore.Price(usd, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
+            var pricing = new LlmSpendStore.Pricing(1, price);
+            long now = System.currentTimeMillis();
+            for (int i = 0; i < 2; i++) {
+                String team = new JdbcIdentityStore(db)
+                        .createTeam("paired-" + UUID.randomUUID(), "", null, List.of())
+                        .id();
+                var provider = UUID.randomUUID().toString();
+                registry.createProvider(
+                        new LlmRegistry.Provider(
+                                provider, team, "p", "https://example.invalid/v1", "openai", true, false, 0),
+                        null);
+                durable.spend().replacePricing(provider, "native", 0, price);
+                durable.spend().replaceBudget(team, new LlmSpendStore.Budget(0, usd, BigDecimal.TEN));
+                // A configured scoped policy with no materialized projection must not trigger an empty UPDATE.
+                durable.spend()
+                        .replaceScopedBudget(
+                                team,
+                                LlmSpendStore.Scope.PROVIDER,
+                                provider,
+                                new LlmSpendStore.ScopedBudget(
+                                        0, usd, BigDecimal.TEN, LlmSpendStore.Enforcement.BLOCK, List.of()));
+                models.add(new LlmRegistry.Model("model", team, "chat", provider, "native", true, 0));
+            }
+            var left = models.getFirst();
+            var right = models.getLast();
+            assertThat(durable.recordBatch(List.of(attempt(left, pricing, now, 1))))
+                    .isTrue();
+            // One new projection needs a ledger rebuild alongside one warm increment.
+            assertThat(durable.recordBatch(List.of(attempt(right, pricing, now, 1), attempt(left, pricing, now, 1))))
+                    .isTrue();
+            var calls = new ArrayList<String>();
+            try (var c = db.getConnection()) {
+                assertThat(PostgresLlmUsageBatch.write(
+                                trace(c, calls),
+                                List.of(attempt(left, pricing, now, 1), attempt(right, pricing, now, 1))))
+                        .isTrue();
+            }
+            var events = new ArrayList<LlmUsageEvent>();
+            for (int i = 0; i < 128; i++) {
+                var model = models.get(i % 2);
+                var a = attempt(model, pricing, now, 1);
+                events.add(a);
+                events.add(new LlmUsageEvent.ExplanationCreated(
+                        a.requestId(),
+                        new LlmUsageStore.ExplanationOwner(model.teamId(), "token", "a".repeat(64), true),
+                        new LlmUsageStore.RouteExplanation("chat", "ordered", 200, "ok", List.of(), List.of())));
+            }
+            org.junit.jupiter.api.Assertions.assertAll(
+                    () -> assertThat(calls)
+                            .filteredOn(q -> q.contains("FOR SHARE"))
+                            .as("team fences")
+                            .hasSize(1),
+                    () -> assertThat(calls)
+                            .filteredOn(q -> q.contains("FOR UPDATE"))
+                            .as("policy locks")
+                            .hasSize(1),
+                    () -> assertThat(calls)
+                            .filteredOn(q -> q.contains("UPDATE clever_llm_budget_balance"))
+                            .as("balance updates")
+                            .hasSize(1),
+                    () -> assertThat(durable.recordBatch(events))
+                            .as("128 paired attempts and explanations")
+                            .isTrue());
+            assertThat(durable.recordBatch(java.util.Collections.nCopies(129, events.getLast())))
+                    .isFalse();
+            assertThat(durable.recordBatch(java.util.Collections.nCopies(257, events.getFirst())))
+                    .isFalse();
+            try (var c = db.getConnection();
+                    var s = JdbcLlmSpendStore.statement(
+                            c,
+                            """
+                            SELECT count(*),count(distinct u.xmin::text)
+                            FROM clever_llm_usage u JOIN clever_llm_route_explanation e
+                              ON e.request_id=u.request_id AND e.team_id=u.team_id AND e.xmin=u.xmin
+                            WHERE u.team_id IN (?,?)
+                            """,
+                            left.teamId(),
+                            right.teamId());
+                    var r = s.executeQuery()) {
+                assertThat(r.next()).isTrue();
+                assertThat(r.getInt(1)).isEqualTo(128);
+                assertThat(r.getInt(2)).isOne();
+            }
+            try (var c = db.getConnection()) {
+                var snapshot = JdbcLlmBudgetSnapshot.load(c);
+                assertThat(snapshot.teams().get(left.teamId()).totals().estimated())
+                        .isEqualByComparingTo("0.00067");
+                assertThat(snapshot.teams().get(right.teamId()).totals().estimated())
+                        .isEqualByComparingTo("0.00066");
+            }
+            // A receipt in another currency is durable but cannot debit either USD projection.
+            var eur = new LlmSpendStore.Pricing(
+                    1,
+                    new LlmSpendStore.Price(
+                            LlmSpendStore.Currency.EUR, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE));
+            var foreign = attempt(left, eur, now, 1);
+            assertThat(durable.recordBatch(List.of(foreign, excluded(foreign, Exclusion.FAILURE))))
+                    .isFalse();
+            assertThat(durable.recordBatch(List.of(foreign))).isTrue();
+            assertThat(durable.spend().totals(left.teamId(), null, null, null))
+                    .filteredOn(t -> t.currency() == LlmSpendStore.Currency.EUR)
+                    .singleElement()
+                    .satisfies(t -> assertThat(t.estimated()).isEqualByComparingTo("0.00001"));
+            try (var c = db.getConnection()) {
+                assertThat(JdbcLlmBudgetSnapshot.load(c)
+                                .teams()
+                                .get(left.teamId())
+                                .totals()
+                                .estimated())
+                        .isEqualByComparingTo("0.00067");
+                JdbcLlmQuotaStore.transaction(c);
+                assertThatThrownBy(() -> JdbcLlmSpendStore.lockBatch(
+                                c,
+                                java.util.Set.of(
+                                        left.teamId(), UUID.randomUUID().toString())))
+                        .isInstanceOf(java.util.NoSuchElementException.class);
+                c.rollback();
+            }
+
+            // One disabled budget rolls back all new details, including the other team's charge.
+            durable.spend().replaceBudget(right.teamId(), new LlmSpendStore.Budget(1, usd, null));
+            var retry = attempt(left, pricing, now, 1);
+            assertThat(durable.recordBatch(List.of(retry, attempt(right, pricing, now, 1))))
+                    .isFalse();
+            assertThat(durable.recordBatch(List.of(retry))).isTrue();
+            assertThat(durable.spend().budget(left.teamId()).totals().estimated())
+                    .isEqualByComparingTo("0.00068");
+        }
+    }
+
+    private static Connection trace(Connection conn, List<String> statements) {
+        return (Connection) java.lang.reflect.Proxy.newProxyInstance(
+                JdbcLlmBatchTest.class.getClassLoader(), new Class<?>[] {Connection.class}, (proxy, method, args) -> {
+                    if ("prepareStatement".equals(method.getName()) && args[0] instanceof String query)
+                        statements.add(query);
+                    try {
+                        return method.invoke(conn, args);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
     }
 
     @Test
@@ -516,21 +686,7 @@ class JdbcLlmBatchTest {
         }
         try (var conn = db.getConnection()) {
             var scans = new java.util.ArrayList<String>();
-            var traced = (java.sql.Connection) java.lang.reflect.Proxy.newProxyInstance(
-                    JdbcLlmBatchTest.class.getClassLoader(),
-                    new Class<?>[] {java.sql.Connection.class},
-                    (proxy, method, args) -> {
-                        if ("prepareStatement".equals(method.getName())
-                                && args[0] instanceof String query
-                                && query.contains("clever_llm_spend s")
-                                && query.contains("GROUP BY s.currency,")) scans.add(query);
-                        try {
-                            return method.invoke(conn, args);
-                        } catch (java.lang.reflect.InvocationTargetException e) {
-                            throw e.getCause();
-                        }
-                    });
-            var snapshot = JdbcLlmBudgetSnapshot.load(traced);
+            var snapshot = JdbcLlmBudgetSnapshot.load(trace(conn, scans));
             var providerKey = new JdbcLlmBudgetSnapshot.ScopedKey(
                     team, LlmSpendStore.Scope.PROVIDER, icu.funkye.clever.persistence.StableKeyHash.sha256(provider));
             var totals = snapshot.scoped().get(providerKey).totals();
@@ -555,7 +711,9 @@ class JdbcLlmBatchTest {
             int chunks = windows.values().stream()
                     .mapToInt(teams -> Math.ceilDiv(teams.size(), 256))
                     .sum();
-            assertThat(scans.size())
+            assertThat(scans.stream()
+                            .filter(q -> q.contains("clever_llm_spend s") && q.contains("GROUP BY s.currency,"))
+                            .count())
                     .as("one aggregate per shared currency and window chunk")
                     .isEqualTo(chunks);
         }
@@ -622,6 +780,225 @@ class JdbcLlmBatchTest {
                 4L,
                 false,
                 false);
+    }
+
+    @Test
+    void batchSqlGroupsOnlyWarmSubjectsAndRebuildsOnlyTheMissingTeam() throws Exception {
+        var db = new BatchScript();
+        db.teams = new Object[][] {{"a"}, {"b"}};
+        db.policies = new Object[][] {db.policy("b", 9L), db.policy("a", 5L)};
+        db.scopes = new Object[][] {{"a", "PROVIDER"}, {"a", "CALLER"}, {"a", "MEMBER"}};
+        var first = receipt("a", 999);
+        var second = receipt("a", 123);
+        var peer = receipt("b", 456);
+        var notifications = new ArrayList<LlmUsageStore.Key>();
+        db.store.observeSettledUsage(key -> {
+            assertThat(db.transactions).containsExactly("commit");
+            notifications.add(key);
+        });
+        assertThat(db.store.recordBatch(List.of(peer, first, second))).isTrue();
+        assertThat(notifications).containsExactly(peer.key(), first.key(), second.key());
+        assertThat(db.locks).containsExactly("a", "b", "a", "b", "a", "b");
+        assertThat(db.deltas)
+                .containsExactlyInAnyOrder(
+                        db.delta("a", "TEAM", "a", 5, 2, 123, 999),
+                        db.delta("b", "TEAM", "b", 9, 1, 456, 456),
+                        db.delta("a", "CALLER", "token", 0, 2, 123, 999),
+                        db.delta("a", "PROVIDER", "provider", 0, 2, 123, 999));
+        // The ledger aggregate already includes this receipt. Preserve pending holds on a cold rebuild.
+        assertThat(db.rebuilt)
+                .containsExactly(
+                        "b",
+                        icu.funkye.clever.persistence.StableKeyHash.sha256("b"),
+                        9L,
+                        "USD",
+                        0L,
+                        86400000L,
+                        BigDecimal.TEN,
+                        BigDecimal.ONE);
+    }
+
+    @Test
+    void batchSqlRollsBackMissingOrMismatchedLockResults() {
+        var messages = List.of(
+                "Missing LLM team lock result",
+                "Missing LLM budget lock result",
+                "Missing LLM scoped projection result");
+        for (int result = 0; result < messages.size(); result++) {
+            var db = new BatchScript();
+            db.resultCount = result;
+            assertThatThrownBy(() -> db.store.recordBatch(List.of(receipt("a", 15))))
+                    .isInstanceOf(SQLException.class)
+                    .hasMessage(messages.get(result));
+            assertThat(db.transactions).containsExactly("rollback");
+            assertThat(db.deltas).isEmpty();
+        }
+        var missing = new BatchScript();
+        missing.teams = new Object[][] {{"A"}};
+        assertThatThrownBy(() -> missing.store.recordBatch(List.of(receipt("a", 15))))
+                .isInstanceOf(java.util.NoSuchElementException.class);
+        assertThat(missing.transactions).containsExactly("rollback");
+    }
+
+    @Test
+    void batchSqlDistinguishesIneligiblePolicyFromAnotherCurrency() throws Exception {
+        var db = new BatchScript();
+        db.policies = new Object[0][];
+        assertThat(db.store.recordBatch(List.of(receipt("a", 123)))).isFalse();
+        assertThat(db.transactions).containsExactly("rollback");
+        var eur = db.policy("a", 2);
+        eur[1] = "EUR";
+        db.policies = new Object[][] {eur};
+        assertThat(db.store.recordBatch(List.of(receipt("a", 123)))).isTrue();
+        assertThat(db.transactions).containsExactly("rollback", "commit");
+        assertThat(db.deltas).isEmpty();
+        assertThat(db.rebuilt).isEmpty();
+    }
+
+    @Test
+    void batchSqlChecksBothRowLimitsBeforeOpeningTheTransaction() throws Exception {
+        var db = new BatchScript();
+        var request = receipt("a", 1);
+        var explanation = new LlmUsageEvent.ExplanationCreated(
+                request.requestId(),
+                new LlmUsageStore.ExplanationOwner("a", "token", "identity", true),
+                new LlmUsageStore.RouteExplanation("chat", "ordered", 200, "ok", List.of(), List.of()));
+        assertThat(db.store.recordBatch(List.of())).isFalse();
+        assertThat(db.store.recordBatch(List.of(excluded(request, Exclusion.FAILURE))))
+                .isFalse();
+        assertThat(db.store.recordBatch(java.util.Collections.nCopies(257, request)))
+                .isFalse();
+        assertThat(db.store.recordBatch(java.util.Collections.nCopies(129, request)))
+                .isFalse();
+        assertThat(db.store.recordBatch(java.util.Collections.nCopies(129, explanation)))
+                .isFalse();
+        assertThat(db.connections).isZero();
+        assertThat(db.store.recordBatch(List.of(explanation))).isTrue();
+        assertThat(db.locks).isEmpty();
+        assertThat(db.store.recordBatch(List.of(request))).isTrue();
+        assertThat(db.deltas).containsExactly(db.delta("a", "TEAM", "a", 1, 1, 1, 1));
+        assertThat(db.transactions).containsExactly("commit", "commit");
+    }
+
+    private static LlmUsageEvent.AttemptCompleted receipt(String team, long at) {
+        var model = new LlmRegistry.Model("model", team, "chat", "provider", "native", true, 0);
+        var price = new LlmSpendStore.Price(
+                LlmSpendStore.Currency.USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
+        return attempt(model, new LlmSpendStore.Pricing(1, price), at, 1);
+    }
+
+    // Script only the JDBC boundary. SQL execution, lock ordering under contention and ledger
+    // reconciliation are independently verified by the PostgreSQL tests above.
+    private static final class BatchScript {
+        Object[][] teams = {{"a"}};
+        Object[][] policies = {policy("a", 1)};
+        Object[][] scopes = {};
+        int resultCount = 3;
+        int connections;
+        final List<String> transactions = new ArrayList<>();
+        final List<List<Object>> deltas = new ArrayList<>();
+        final List<Object> locks = new ArrayList<>();
+        final List<Object> rebuilt = new ArrayList<>();
+        final JdbcLlmUsageStore store = new JdbcLlmUsageStore(jdbc(DataSource.class, (name, args) -> {
+            if (!name.equals("getConnection")) throw new AssertionError(name);
+            connections++;
+            return jdbc(Connection.class, this::connection);
+        }));
+
+        Object[] policy(String team, long version) {
+            return new Object[] {version, "USD", BigDecimal.TEN, "DAY", "UTC", 0L, 0L, null, team};
+        }
+
+        List<Object> delta(String team, String scope, String key, long version, int attempts, long first, long last) {
+            return List.of(
+                    team,
+                    scope,
+                    icu.funkye.clever.persistence.StableKeyHash.sha256(key),
+                    "USD",
+                    version,
+                    BigDecimal.valueOf(attempts * 10L, 6),
+                    first,
+                    last);
+        }
+
+        private static <T> T jdbc(Class<T> type, BiFunction<String, Object[], Object> handler) {
+            return type.cast(Proxy.newProxyInstance(
+                    type.getClassLoader(),
+                    new Class<?>[] {type},
+                    (proxy, method, args) ->
+                            method.getName().equals("close") ? null : handler.apply(method.getName(), args)));
+        }
+
+        private Object connection(String name, Object[] args) {
+            return switch (name) {
+                case "getMetaData" ->
+                    jdbc(DatabaseMetaData.class, (method, ignored) -> switch (method) {
+                        case "getDriverName" -> "PostgreSQL JDBC Driver";
+                        case "getDatabaseProductName" -> "PostgreSQL";
+                        default -> throw new AssertionError(method);
+                    });
+                case "setAutoCommit", "setTransactionIsolation" -> null;
+                case "commit", "rollback" -> {
+                    transactions.add(name);
+                    yield null;
+                }
+                case "prepareStatement" -> prepare(((String) args[0]).strip());
+                default -> throw new AssertionError(name);
+            };
+        }
+
+        private static ResultSet rows(Object[][] values) {
+            var index = new AtomicInteger(-1);
+            return jdbc(ResultSet.class, (name, args) -> switch (name) {
+                case "next" -> index.incrementAndGet() < values.length;
+                case "getLong", "getBigDecimal", "getString" -> values[index.get()][(int) args[0] - 1];
+                default -> throw new AssertionError(name);
+            });
+        }
+
+        private PreparedStatement prepare(String sql) {
+            var values = new ArrayList<Object>();
+            var result = new AtomicInteger();
+            return jdbc(PreparedStatement.class, (name, args) -> {
+                if (name.startsWith("set")) {
+                    assertThat(args[0]).isEqualTo(values.size() + 1);
+                    values.add(args[1]);
+                    return null;
+                }
+                assertThat(sql.chars().filter(ch -> ch == '?').count()).isEqualTo(values.size());
+                return switch (name) {
+                    case "execute" -> {
+                        assertThat(sql)
+                                .containsSubsequence(
+                                        "ORDER BY id FOR SHARE",
+                                        "ORDER BY b.team_id FOR UPDATE",
+                                        "SELECT DISTINCT team_id,scope_kind");
+                        locks.addAll(values);
+                        yield resultCount > 0;
+                    }
+                    case "getMoreResults" -> result.incrementAndGet() < resultCount;
+                    case "getResultSet" -> rows(new Object[][][] {teams, policies, scopes}[result.get()]);
+                    case "executeQuery" -> {
+                        if (sql.startsWith("SELECT COALESCE"))
+                            yield rows(new Object[][] {{BigDecimal.TEN, BigDecimal.ONE, 0L, 0L}});
+                        assertThat(sql)
+                                .contains("UPDATE clever_llm_budget_balance", "RETURNING b.team_id,b.scope_kind");
+                        for (int i = 0; i < values.size(); i += 8) deltas.add(values.subList(i, i + 8));
+                        yield rows(new Object[][] {{"a"}});
+                    }
+                    case "executeUpdate" -> {
+                        if (sql.startsWith("INSERT INTO clever_llm_usage")) yield values.size() / 30;
+                        if (sql.startsWith("INSERT INTO clever_llm_spend")) yield values.size() / 13;
+                        if (sql.startsWith("INSERT INTO clever_llm_budget_balance")) rebuilt.addAll(values);
+                        else if (!sql.startsWith("UPDATE clever_llm_team_budget")
+                                && !sql.startsWith("INSERT INTO clever_llm_route_explanation"))
+                            throw new AssertionError(sql);
+                        yield 1;
+                    }
+                    default -> throw new AssertionError(name);
+                };
+            });
+        }
     }
 
     @Test

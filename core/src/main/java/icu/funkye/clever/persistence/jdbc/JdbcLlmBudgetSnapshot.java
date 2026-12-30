@@ -8,9 +8,12 @@ import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.StringJoiner;
+import java.util.TreeMap;
 
 /** Budget configuration and charged baselines loaded with the authorized routing generation. */
 public record JdbcLlmBudgetSnapshot(
@@ -184,29 +187,21 @@ public record JdbcLlmBudgetSnapshot(
             Map<ScopedKey, LlmSpendStore.Totals> members,
             long now)
             throws SQLException {
-        var windows = new HashMap<SharedWindow, java.util.Set<String>>();
+        var windows = new HashMap<SharedWindow, Map<String, EnumSet<LlmSpendStore.Scope>>>();
         for (var key : groups.keySet()) {
-            windows.computeIfAbsent(
-                            new SharedWindow(key.currency(), key.window()), ignored -> new java.util.TreeSet<>())
-                    .add(key.team());
+            windows.computeIfAbsent(new SharedWindow(key.currency(), key.window()), ignored -> new TreeMap<>())
+                    .computeIfAbsent(key.team(), ignored -> EnumSet.noneOf(LlmSpendStore.Scope.class))
+                    .add(key.scope());
         }
         for (var entry : windows.entrySet()) {
             var key = entry.getKey();
-            var teams = List.copyOf(entry.getValue());
+            var teams = List.copyOf(entry.getValue().keySet());
             var window = key.window();
             for (int start = 0; start < teams.size(); start += 256) {
                 var chunk = teams.subList(start, Math.min(start + 256, teams.size()));
-                String sql = JdbcLlmSpendStore.SCOPED_SUMS.replace(
-                                "SELECT s.currency,",
-                                """
-                            SELECT s.currency,s.team_id,
-                              CASE WHEN GROUPING(u.caller_id)=0 THEN 'CALLER'
-                                   WHEN GROUPING(u.member_id)=0 THEN 'MEMBER' ELSE 'PROVIDER' END,
-                              COALESCE(u.caller_id,u.member_id,u.provider_id),
-                            """)
-                        + " IN (" + String.join(",", java.util.Collections.nCopies(chunk.size(), "?")) + ")"
-                        + " AND s.currency=? AND s.admitted_ms>=? AND s.admitted_ms<?"
-                        + " GROUP BY s.currency,s.team_id,GROUPING SETS ((u.caller_id),(u.member_id),(u.provider_id))";
+                var scopes = EnumSet.noneOf(LlmSpendStore.Scope.class);
+                for (String team : chunk) scopes.addAll(entry.getValue().get(team));
+                String sql = sharedTotalsSql(scopes, chunk.size());
                 var args = new ArrayList<Object>();
                 args.add(now);
                 args.add(now);
@@ -223,6 +218,29 @@ public record JdbcLlmBudgetSnapshot(
                 }
             }
         }
+    }
+
+    // Only enum names and known column expressions enter the query. GROUPING distinguishes
+    // a missing member ID from a column omitted by a different grouping set.
+    private static String sharedTotalsSql(EnumSet<LlmSpendStore.Scope> scopes, int teamCount) {
+        var kind = new StringBuilder("CASE ");
+        var subjects = new StringJoiner(",", "COALESCE(", ")");
+        var sets = new StringJoiner(",", "GROUPING SETS (", ")");
+        for (var scope : scopes) {
+            String column = JdbcLlmSpendStore.subjectColumn(scope);
+            kind.append("WHEN GROUPING(")
+                    .append(column)
+                    .append(")=0 THEN '")
+                    .append(scope.name())
+                    .append("' ");
+            subjects.add(column);
+            sets.add("(" + column + ")");
+        }
+        String select = "SELECT s.currency,s.team_id," + kind + "END," + subjects + ",";
+        return JdbcLlmSpendStore.SCOPED_SUMS.replace("SELECT s.currency,", select)
+                + " IN (" + String.join(",", java.util.Collections.nCopies(teamCount, "?")) + ")"
+                + " AND s.currency=? AND s.admitted_ms>=? AND s.admitted_ms<?"
+                + " GROUP BY s.currency,s.team_id," + sets;
     }
 
     // One aggregation per window, retaining only targets with a configured budget.

@@ -180,6 +180,177 @@ class LlmUsageWriteQueueTest {
                 .contains("clever_llm_usage_write_pending 0", "clever_llm_usage_write_failures_total 1");
     }
 
+    private static LlmUsageEvent.AttemptCompleted charge(String id) {
+        return new LlmAccountingAttempt(
+                        new LlmUsageStore.Key(id, 1),
+                        "caller",
+                        new LlmRegistry.Model("model", "team", "alias", "provider", "upstream", true, 1),
+                        false,
+                        1000,
+                        5000,
+                        false,
+                        null,
+                        null)
+                .event(
+                        PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS,
+                        new LlmUsageStore.Counts(5, 2, null, 7),
+                        null,
+                        12,
+                        null,
+                        false,
+                        false);
+    }
+
+    @Test
+    void oneCollectorPairsBothPublicationOrdersAndHoldsEachPermitUntilCommit() throws Exception {
+        var batches = new CopyOnWriteArrayList<List<LlmUsageEvent>>();
+        var metrics = new PlatformRuntimeMetrics();
+        var committed = new CountDownLatch(1);
+        var queue = new LlmUsageWriteQueue(metrics, 64, Duration.ofSeconds(5));
+        var expected = new ArrayList<LlmUsageEvent>();
+        try (queue) {
+            var publisher = queue.batchPublisher(
+                    event -> {
+                        throw new AssertionError();
+                    },
+                    events -> {
+                        batches.add(List.copyOf(events));
+                        committed.countDown();
+                        return true;
+                    });
+            for (int i = 0; i < 32; i++) {
+                String id = "paired-" + i;
+                expected.add(i % 2 == 0 ? charge(id) : explanation(id, 200));
+                expected.add(i % 2 == 0 ? explanation(id, 200) : charge(id));
+            }
+            for (var event : expected) assertThat(publisher.publish(event)).isTrue();
+            assertThat(queue.queued()).isEqualTo(64);
+            assertThat(publisher.publish(charge("overflow"))).isFalse();
+            assertThat(committed.await(3, TimeUnit.SECONDS)).isTrue();
+        }
+        assertThat(batches).containsExactly(expected);
+        assertThat(queue.queued()).isZero();
+        assertThat(metrics.prometheus())
+                .contains("clever_llm_usage_write_pending 0", "clever_llm_usage_write_failures_total 1");
+    }
+
+    @Test
+    void retriesThePairTogetherAndLeavesLaterWritesBehindIt() throws Exception {
+        var attempts = new CopyOnWriteArrayList<List<LlmUsageEvent>>();
+        var ordinary = new CopyOnWriteArrayList<Integer>();
+        var pair = List.<LlmUsageEvent>of(charge("retry"), explanation("retry", 200));
+        var queue = new LlmUsageWriteQueue(
+                PlatformRuntimeMetrics.disabled(),
+                3,
+                Duration.ofSeconds(5),
+                new LlmUsageWriteQueue.RetrySettings(1, 10));
+        try (queue) {
+            var publisher = queue.batchPublisher(
+                    event -> {
+                        throw new AssertionError();
+                    },
+                    events -> {
+                        attempts.add(List.copyOf(events));
+                        if (attempts.size() == 1) throw new SQLTransientConnectionException();
+                        return true;
+                    });
+            for (var event : pair) assertThat(publisher.publish(event)).isTrue();
+            assertThat(queue.submitLocal("retry", () -> ordinary.add(attempts.size())))
+                    .isTrue();
+        }
+        assertThat(attempts).containsExactly(pair, pair);
+        assertThat(ordinary).containsExactly(2);
+        assertThat(queue.queued()).isZero();
+    }
+
+    @Test
+    void unsupportedPairFallsBackInOrderWithoutAcknowledgingItsSecondWrite() throws Exception {
+        var writes = new CopyOnWriteArrayList<LlmUsageEvent>();
+        var pair = List.<LlmUsageEvent>of(charge("fallback"), explanation("fallback", 200));
+        var seen = new CopyOnWriteArrayList<List<LlmUsageEvent>>();
+        try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled(), 2, Duration.ofSeconds(4))) {
+            var publisher = queue.batchPublisher(writes::add, events -> {
+                seen.add(List.copyOf(events));
+                return false;
+            });
+            for (var event : pair) assertThat(publisher.publish(event)).isTrue();
+        }
+        assertThat(seen.getFirst()).isEqualTo(pair);
+        assertThat(writes).containsExactlyElementsOf(pair);
+    }
+
+    @Test
+    void pairedExhaustionCountsBothDiscardsAndKeepsTheFollowingWrite() throws Exception {
+        for (boolean reversed : List.of(false, true)) {
+            var metrics = new PlatformRuntimeMetrics();
+            var tries = new CopyOnWriteArrayList<List<LlmUsageEvent>>();
+            var delivered = new AtomicInteger();
+            var queue = new LlmUsageWriteQueue(
+                    metrics, 3, Duration.ofSeconds(5), new LlmUsageWriteQueue.RetrySettings(1, 10));
+            var pair = List.<LlmUsageEvent>of(charge("pair"), explanation("pair", 200));
+            var ordered = reversed ? pair.reversed() : pair;
+            try (queue) {
+                var publisher = queue.batchPublisher(
+                        event -> {
+                            throw new AssertionError();
+                        },
+                        events -> {
+                            tries.add(List.copyOf(events));
+                            throw new SQLTransientConnectionException();
+                        });
+                for (var event : ordered) assertThat(publisher.publish(event)).isTrue();
+                assertThat(queue.submitLocal("pair", delivered::incrementAndGet))
+                        .isTrue();
+            }
+            assertThat(tries).containsExactly(ordered, ordered);
+            assertThat(delivered).hasValue(1);
+            assertThat(queue.queued()).isZero();
+            assertThat(metrics.prometheus()).contains("clever_llm_usage_write_failures_total 2");
+        }
+    }
+
+    @Test
+    void aPartnerPublishedDuringRetryKeepsItsOwnRetryBudget() throws Exception {
+        var attempts = new CopyOnWriteArrayList<List<LlmUsageEvent>>();
+        var original = charge("late");
+        var late = explanation("late", 200);
+        var queue = new LlmUsageWriteQueue(
+                PlatformRuntimeMetrics.disabled(),
+                2,
+                Duration.ofSeconds(5),
+                new LlmUsageWriteQueue.RetrySettings(1, 10));
+        var sent = new CountDownLatch(1);
+        var released = new CountDownLatch(1);
+        try (queue) {
+            var publisher = queue.batchPublisher(
+                    event -> {
+                        throw new AssertionError();
+                    },
+                    events -> {
+                        attempts.add(List.copyOf(events));
+                        if (attempts.size() == 1) {
+                            sent.countDown();
+                            try {
+                                if (!released.await(3, TimeUnit.SECONDS)) throw new AssertionError();
+                            } catch (InterruptedException e) {
+                                throw new AssertionError(e);
+                            }
+                        }
+                        if (attempts.size() <= 3) throw new SQLTransientConnectionException();
+                        return true;
+                    });
+            try {
+                assertThat(publisher.publish(original)).isTrue();
+                assertThat(sent.await(3, TimeUnit.SECONDS)).isTrue();
+                assertThat(publisher.publish(late)).isTrue();
+            } finally {
+                released.countDown();
+            }
+        }
+        assertThat(attempts).containsExactly(List.of(original), List.of(original), List.of(late), List.of(late));
+        assertThat(queue.queued()).isZero();
+    }
+
     private static LlmUsageEvent.ExplanationCreated explanation(String id, int status) {
         return new LlmUsageEvent.ExplanationCreated(
                 id,

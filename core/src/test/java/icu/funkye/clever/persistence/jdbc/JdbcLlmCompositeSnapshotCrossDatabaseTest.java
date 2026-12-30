@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -50,25 +51,66 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
 
     // Observe the real driver, including MySQL's binary subject grouping.
     private static int providerAggregates(java.sql.Connection delegate) throws Exception {
-        var count = new java.util.concurrent.atomic.AtomicInteger();
-        var tracked = (java.sql.Connection) java.lang.reflect.Proxy.newProxyInstance(
+        var queries = new ArrayList<String>();
+        JdbcLlmBudgetSnapshot.load(track(delegate, queries));
+        return (int) queries.stream()
+                .filter(sql -> sql.contains("GROUP BY s.currency,") && sql.contains("u.provider_id"))
+                .count();
+    }
+
+    private static java.sql.Connection track(java.sql.Connection delegate, List<String> queries) {
+        return (java.sql.Connection) java.lang.reflect.Proxy.newProxyInstance(
                 java.sql.Connection.class.getClassLoader(),
                 new Class<?>[] {java.sql.Connection.class},
                 (proxy, method, args) -> {
-                    if (method.getName().equals("prepareStatement")
-                            && args[0] instanceof String sql
-                            && sql.contains("GROUP BY s.currency,")
-                            && sql.contains("u.provider_id")) {
-                        count.incrementAndGet();
-                    }
+                    if (method.getName().equals("prepareStatement") && args[0] instanceof String sql) queries.add(sql);
                     try {
                         return method.invoke(delegate, args);
                     } catch (java.lang.reflect.InvocationTargetException failure) {
                         throw failure.getCause();
                     }
                 });
+    }
+
+    private static void checkPostgresReads(
+            java.sql.Connection connection, JdbcLlmRegistry registry, String token, String team) throws Exception {
+        var queries = new ArrayList<String>();
+        var tracked = track(connection, queries);
+        var snapshot = JdbcLlmRouteSnapshot.load(tracked, registry);
+        assertThat(snapshot.discover(token, team))
+                .extracting(LlmCallerStore.Alias::name)
+                .containsExactly("bonus", "chat");
+        assertThat(snapshot.exact(token, team, "background")).isEmpty();
+        var grants = queries.stream()
+                .filter(sql -> sql.contains("FROM clever_llm_token_model "))
+                .toList();
+        assertThat(grants).hasSize(1);
+        // Re-execute the real snapshot query to measure wire cardinality without mocking the driver.
+        int owners = 0;
+        try (var statement = connection.prepareStatement(grants.getFirst())) {
+            statement.setLong(1, Instant.now().getEpochSecond());
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    if (token.equals(rows.getString(1)) && team.equals(rows.getString(2))) owners++;
+                }
+            }
+        }
+        queries.clear();
         JdbcLlmBudgetSnapshot.load(tracked);
-        return count.get();
+        var aggregates = queries.stream()
+                .filter(sql -> sql.contains("GROUP BY s.currency,"))
+                .toList();
+        int rowsPerOwner = owners;
+        org.junit.jupiter.api.Assertions.assertAll(
+                () -> assertThat(rowsPerOwner)
+                        .as("two grants for one token and team")
+                        .isOne(),
+                () -> assertThat(aggregates).as("provider-only window").anySatisfy(sql -> assertThat(sql)
+                        .contains("u.provider_id")
+                        .doesNotContain("u.caller_id", "u.member_id")),
+                () -> assertThat(aggregates).as("caller and member window").anySatisfy(sql -> assertThat(sql)
+                        .contains("u.caller_id", "u.member_id")
+                        .doesNotContain("u.provider_id")));
     }
 
     private static void verify(String engine, String dialect) throws Exception {
@@ -131,7 +173,9 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
                     now,
                     now + 3600,
                     null);
-            stores.require(LlmCallerStore.class).issue(token, Set.of(modelId));
+            String bonus = "m,{}" + suffix.replace("-", "");
+            registry.createModel(new LlmRegistry.Model(bonus, team, "bonus", providerId, "bonus", true, 0));
+            stores.require(LlmCallerStore.class).issue(token, Set.of(modelId, bonus));
             var video = new LlmJobStore.Entry(
                     UUID.randomUUID().toString(),
                     "video",
@@ -226,8 +270,25 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
                     LlmSpendStore.Currency.USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
             spend.replacePricing(providerId, "upstream", 0, price);
             spend.replaceBudget(team, new LlmSpendStore.Budget(0, LlmSpendStore.Currency.USD, BigDecimal.TEN));
+            // Keep these two windows separate from other fixtures in the shared storage matrix.
             var providerBudget = new LlmSpendStore.ScopedBudget(
-                    0, LlmSpendStore.Currency.USD, BigDecimal.TEN, LlmSpendStore.Enforcement.BLOCK, List.of());
+                    0,
+                    LlmSpendStore.Currency.USD,
+                    BigDecimal.TEN,
+                    LlmSpendStore.Enforcement.BLOCK,
+                    List.of(),
+                    LlmSpendStore.Period.WEEK,
+                    "Pacific/Chatham");
+            var userBudget = new LlmSpendStore.ScopedBudget(
+                    0,
+                    LlmSpendStore.Currency.USD,
+                    BigDecimal.TEN,
+                    LlmSpendStore.Enforcement.BLOCK,
+                    List.of(),
+                    LlmSpendStore.Period.MONTH,
+                    "Asia/Kathmandu");
+            spend.replaceScopedBudget(team, LlmSpendStore.Scope.CALLER, token.jti(), userBudget);
+            spend.replaceScopedBudget(team, LlmSpendStore.Scope.MEMBER, team, userBudget);
             spend.replaceScopedBudget(team, LlmSpendStore.Scope.PROVIDER, providerId, providerBudget);
             try (var connection = java.sql.DriverManager.getConnection(
                     url, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"))) {
@@ -235,6 +296,8 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
                 assertThat(before).isPositive();
                 spend.replaceScopedBudget(team, LlmSpendStore.Scope.PROVIDER, backgroundProvider, providerBudget);
                 assertThat(providerAggregates(connection)).isEqualTo(before);
+                if ("POSTGRES".equals(engine))
+                    checkPostgresReads(connection, (JdbcLlmRegistry) registry, token.jti(), team);
             }
             spend.createConditionalBudget(
                     team,
@@ -334,6 +397,10 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
             var budgetKey = new JdbcLlmBudgetSnapshot.ScopedKey(
                     team, LlmSpendStore.Scope.PROVIDER, icu.funkye.clever.persistence.StableKeyHash.sha256(providerId));
             assertThat(afterReplay.budgets().scoped().get(budgetKey).totals().charged())
+                    .isEqualByComparingTo("0.000006");
+            var callerKey = new JdbcLlmBudgetSnapshot.ScopedKey(
+                    team, LlmSpendStore.Scope.CALLER, icu.funkye.clever.persistence.StableKeyHash.sha256(token.jti()));
+            assertThat(afterReplay.budgets().scoped().get(callerKey).totals().charged())
                     .isEqualByComparingTo("0.000006");
             var unusedProvider = new JdbcLlmBudgetSnapshot.ScopedKey(
                     team,

@@ -23,7 +23,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
-/** Bounded process-local delivery with parallel consumers and per-key ordering.
+/** Bounded process-local delivery with a single batch collector, parallel writers and per-key ordering.
  * Writes are discarded when the queue is full or their configured retry budget is exhausted.
  */
 public final class LlmUsageWriteQueue implements AutoCloseable {
@@ -70,6 +70,9 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
         final Object key;
         final ArrayDeque<Write> writes = new ArrayDeque<>();
         int retries;
+        // A failed pair may fall back to individual delivery. Keep the second
+        // event's spent retries when the first leaves the group.
+        int partnerRetries;
 
         Group(Object key) {
             this.key = key;
@@ -95,7 +98,9 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
     private final PlatformRuntimeMetrics metrics;
     private final Semaphore slots;
     private final Map<Object, Group> groups = new HashMap<>();
-    private final ArrayBlockingQueue<Group> ready;
+    // Each scheduled task owns one or more distinct groups, each with at least one permit.
+    private final ArrayBlockingQueue<Group> toCollect;
+    private final ArrayBlockingQueue<Runnable> ready;
     // The semaphore bounds all events, so at most capacity groups can be delayed.
     private final DelayQueue<DelayedGroup> delayed = new DelayQueue<>();
     private final Thread[] workers;
@@ -174,9 +179,12 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
         this.retrySettings = Objects.requireNonNull(retrySettings);
         this.metrics = Objects.requireNonNull(metrics);
         this.slots = new Semaphore(capacity);
+        this.toCollect = new ArrayBlockingQueue<>(capacity);
         this.ready = new ArrayBlockingQueue<>(capacity);
-        this.workers = new Thread[CONSUMERS];
-        for (int i = 0; i < workers.length; i++) {
+        this.workers = new Thread[CONSUMERS + 1];
+        workers[CONSUMERS] =
+                Thread.ofVirtual().name("clever-llm-usage-collector").start(this::collect);
+        for (int i = 0; i < CONSUMERS; i++) {
             workers[i] = Thread.ofVirtual().name("clever-llm-usage-writes").start(this::flush);
         }
         this.retryWorker = Thread.ofVirtual().name("clever-llm-usage-retries").start(this::releaseRetries);
@@ -207,7 +215,7 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
                 group = new Group(groupKey);
                 groups.put(groupKey, group);
                 group.writes.addLast(write);
-                ready.add(group);
+                schedule(group);
             } else {
                 group.writes.addLast(write);
             }
@@ -232,14 +240,52 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
         return capacity - slots.availablePermits();
     }
 
+    // Called under lock, once per group, until a writer either completes or defers it.
+    private void schedule(Group group) {
+        var write = group.writes.getFirst();
+        if (write instanceof Batched) toCollect.add(group);
+        else ready.add(() -> persistOne(group, write));
+    }
+
     private void flush() {
         try {
             while (accepting || queued() != 0) {
-                var group = ready.poll(100, TimeUnit.MILLISECONDS);
+                var task = ready.poll(100, TimeUnit.MILLISECONDS);
+                if (task != null) task.run();
+            }
+        } catch (InterruptedException closing) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void collect() {
+        try {
+            while (accepting || queued() != 0) {
+                var group = toCollect.poll(100, TimeUnit.MILLISECONDS);
                 if (group == null) continue;
-                var write = head(group);
-                if (write instanceof Batched first) flushBatch(group, first);
-                else persistOne(group, write);
+                var first = (Batched) head(group);
+                var batch = new ArrayList<Group>(BATCH_SIZE);
+                batch.add(group);
+                long deadline = first.deadlineNanos();
+                while (batch.size() < BATCH_SIZE) {
+                    long left = deadline - System.nanoTime();
+                    Group next;
+                    if (accepting && left > 0) {
+                        next = toCollect.poll(Math.min(left, CLOSE_CHECK_NANOS), TimeUnit.NANOSECONDS);
+                        if (next == null) continue;
+                    } else {
+                        next = toCollect.poll();
+                        if (next == null) break;
+                    }
+                    var item = (Batched) head(next);
+                    if (item.batch() != first.batch()) {
+                        toCollect.add(next);
+                        break;
+                    }
+                    batch.add(next);
+                    if (item.deadlineNanos() - deadline < 0) deadline = item.deadlineNanos();
+                }
+                ready.add(() -> flushBatch(batch, first.batch()));
             }
         } catch (InterruptedException closing) {
             Thread.currentThread().interrupt();
@@ -255,45 +301,49 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
         }
     }
 
-    // Only one head per key can be ready. Keep its permit through the entire commit or retry.
-    private void flushBatch(Group firstGroup, Batched first) throws InterruptedException {
-        var batch = new ArrayList<Group>();
-        var events = new ArrayList<LlmUsageEvent>();
-        batch.add(firstGroup);
-        events.add(first.event());
-        // A retry or a second event for the same request may already have waited behind its predecessor.
-        long deadline = first.deadlineNanos();
-        while (batch.size() < BATCH_SIZE) {
-            long left = deadline - System.nanoTime();
-            Group next;
-            if (accepting && left > 0) {
-                // Recheck shutdown without interrupting a worker that might already be in a JDBC transaction.
-                next = ready.poll(Math.min(left, CLOSE_CHECK_NANOS), TimeUnit.NANOSECONDS);
-                if (next == null) continue;
-            } else {
-                next = ready.poll();
-                if (next == null) break;
+    // Only an adjacent receipt and explanation can share a commit. Never take a second
+    // attempt or cross an ordering barrier such as a guarded-stream completion.
+    private static boolean pair(LlmUsageEvent first, LlmUsageEvent next) {
+        return first instanceof LlmUsageEvent.AttemptCompleted && next instanceof LlmUsageEvent.ExplanationCreated
+                || first instanceof LlmUsageEvent.ExplanationCreated && next instanceof LlmUsageEvent.AttemptCompleted;
+    }
+
+    private void flushBatch(List<Group> batch, Batch writer) {
+        var events = new ArrayList<LlmUsageEvent>(batch.size() * 2);
+        var paired = new boolean[batch.size()];
+        lock.lock();
+        try {
+            for (int i = 0; i < batch.size(); i++) {
+                var group = batch.get(i);
+                var writes = group.writes.iterator();
+                var first = (Batched) writes.next();
+                events.add(first.event());
+                if (group.retries == group.partnerRetries
+                        && writes.hasNext()
+                        && writes.next() instanceof Batched next
+                        && next.batch() == writer
+                        && pair(first.event(), next.event())) {
+                    events.add(next.event());
+                    paired[i] = true;
+                }
             }
-            if (!(head(next) instanceof Batched item) || item.batch() != first.batch()) {
-                ready.add(next);
-                break;
-            }
-            batch.add(next);
-            events.add(item.event());
-            if (item.deadlineNanos() - deadline < 0) deadline = item.deadlineNanos();
+        } finally {
+            lock.unlock();
         }
         try {
-            if (first.batch().persist(events)) {
-                for (var group : batch) complete(group, FailureKind.SUCCESS);
+            if (writer.persist(events)) {
+                for (int i = 0; i < batch.size(); i++) complete(batch.get(i), FailureKind.SUCCESS, paired[i] ? 2 : 1);
                 return;
             }
         } catch (SQLException | RuntimeException failure) {
             if (classify(failure) == FailureKind.RETRY) {
-                for (var group : batch) complete(group, FailureKind.RETRY);
+                for (int i = 0; i < batch.size(); i++) complete(batch.get(i), FailureKind.RETRY, paired[i] ? 2 : 1);
                 return;
             }
             // A duplicate or invalid record must not discard unrelated writes.
         }
+        // The second event still belongs to the group. Its normal scheduling follows the
+        // first event's success, permanent failure or exhausted retries.
         for (var group : batch) persistOne(group, head(group));
     }
 
@@ -308,20 +358,28 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
     }
 
     private void complete(Group group, FailureKind kind) {
+        complete(group, kind, 1);
+    }
+
+    private void complete(Group group, FailureKind kind, int count) {
         lock.lock();
         try {
             if (kind == FailureKind.RETRY && group.retries < retrySettings.maxRetries()) {
                 group.retries++;
+                if (count == 2) group.partnerRetries++;
                 long next = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(retrySettings.intervalMillis());
                 delayed.add(new DelayedGroup(group, next));
             } else {
-                if (kind != FailureKind.SUCCESS) drop();
-                group.writes.removeFirst();
-                metrics.llmUsagePendingChange(-1);
-                slots.release();
-                group.retries = 0;
+                for (int i = 0; i < count; i++) {
+                    if (kind != FailureKind.SUCCESS) drop();
+                    group.writes.removeFirst();
+                }
+                metrics.llmUsagePendingChange(-count);
+                slots.release(count);
+                group.retries = count == 1 ? group.partnerRetries : 0;
+                group.partnerRetries = 0;
                 if (group.writes.isEmpty()) groups.remove(group.key);
-                else ready.add(group);
+                else schedule(group);
             }
         } finally {
             lock.unlock();
@@ -332,7 +390,13 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
         try {
             while (accepting || queued() != 0) {
                 var next = delayed.poll(100, TimeUnit.MILLISECONDS);
-                if (next != null) ready.add(next.group());
+                if (next == null) continue;
+                lock.lock();
+                try {
+                    schedule(next.group());
+                } finally {
+                    lock.unlock();
+                }
             }
         } catch (InterruptedException closing) {
             Thread.currentThread().interrupt();
