@@ -27,6 +27,61 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmLocalJobStoreTest {
     @Test
+    void stalePollAndRejectedWritesPreservePublishedJobAndCursors() throws Exception {
+        var observed = job("first", "upstream", 1, "queued");
+        var saved = job("first", "upstream", 2, "running");
+        var snapshot = new JdbcLlmResourceSnapshotLoader.Snapshot(
+                Map.of(), Map.of(saved.id(), saved), Map.of(saved.id(), Map.of("first-event", "native")), 1L);
+        try (var queue = new LlmResourceWriteQueue(1, Duration.ofSeconds(5))) {
+            // These operations must resolve from the published snapshot without ever reaching a durable writer.
+            var local = new LlmLocalJobStore(null, null, queue, () -> snapshot, null);
+            try (var ticket = local.reserve()) {
+                assertThat(local.update(observed, observed.snapshot(), List.of(), ticket))
+                        .isEqualTo(saved);
+                var duplicate = job("second", saved.upstreamId(), 0, "queued");
+                assertThatThrownBy(() -> local.insert(duplicate, List.of(), ticket))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessage("Job binding already exists");
+            }
+
+            var expired = local.reserve();
+            expired.close();
+            var terminal = new LlmJobStore.Snapshot("{}", "cancelled", true, null, null, null, null);
+            assertThatThrownBy(() -> local.update(saved, terminal, List.of(), expired))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("Reservation already completed");
+            assertThat(local.findBound(saved.teamId(), saved.kind(), saved.id()))
+                    .contains(saved);
+            assertThatThrownBy(() -> local.rememberEvents(
+                            saved.teamId(), saved.id(), Map.of("new-event", "uncommitted"), expired))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("Reservation already completed");
+            assertThat(local.eventCursor(saved.teamId(), saved.id(), "new-event"))
+                    .isEmpty();
+            assertThat(local.eventCursor(saved.teamId(), saved.id(), "first-event"))
+                    .contains("native");
+        }
+    }
+
+    private static LlmJobStore.Entry job(String id, String upstream, long revision, String status) {
+        return new LlmJobStore.Entry(
+                id,
+                "fine_tuning",
+                "team",
+                "caller",
+                "job",
+                "model",
+                "provider",
+                0,
+                "native",
+                upstream,
+                Map.of("training_file", new LlmJobStore.Input("file", "native-file", "files", "file-model")),
+                1,
+                revision,
+                new LlmJobStore.Snapshot("{}", status, false, null, null, null, null));
+    }
+
+    @Test
     void pendingOwnershipIsHiddenAndJobAndEventsRecoverWithoutRequestThreadJdbc() throws Exception {
         String url = "jdbc:h2:mem:job-overlay-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
         exercise(LlmSnapshotCallerTest.config(url));
@@ -241,6 +296,17 @@ class LlmLocalJobStoreTest {
                         .contains(entry);
                 assertThat(peer.list(team, token.jti(), entry.kind(), null, 10).data())
                         .containsExactly(entry);
+                assertThat(peer.list(team, token.jti(), "batch", null, 10).data())
+                        .isEmpty();
+                assertThatThrownBy(() -> peer.list("another-team", token.jti(), entry.kind(), entry.id(), 10))
+                        .isInstanceOf(NoSuchElementException.class);
+                assertThatThrownBy(() -> peer.list(team, token.jti(), entry.kind(), null, 101))
+                        .isInstanceOf(IllegalArgumentException.class);
+                try (var ticket = reserve(peer, deadline)) {
+                    assertThatThrownBy(() -> peer.insert(entry, List.of(), ticket))
+                            .isInstanceOf(IllegalStateException.class)
+                            .hasMessage("Job binding already exists");
+                }
                 assertThat(peer.find("another-team", token.jti(), entry.kind(), entry.id()))
                         .isEmpty();
                 assertThat(local.find("another-team", token.jti(), entry.kind(), entry.id()))
@@ -286,6 +352,8 @@ class LlmLocalJobStoreTest {
                 // Keep the outage active until the worker actually tries to persist the terminal update.
                 assertThat(updateDuringOutage.await(5, TimeUnit.SECONDS)).isTrue();
                 assertThat(local.reserve()).isNull();
+                assertThat(local.knowsOutput(team, entry.id(), output.id(), output.upstreamId()))
+                        .isFalse();
                 // The local overlay may be terminal before the write succeeds. Only a committed row can publish.
                 assertThat(summaries).isEmpty();
                 unavailable.set(false);
@@ -306,6 +374,17 @@ class LlmLocalJobStoreTest {
                 assertThat(durable.eventCursor(team, entry.id(), "event-public"))
                         .contains("event-native");
                 assertThat(durableFiles.find(team, output.id())).contains(output);
+                // Before the resource snapshot catches up, only the confirmed local binding can identify this output.
+                try (var ticket = reserve(local, deadline)) {
+                    assertThat(local.knowsOutput(team, entry.id(), output.id(), output.upstreamId()))
+                            .isTrue();
+                    assertThat(local.knowsOutput(team, entry.id(), input.id(), output.upstreamId()))
+                            .isFalse();
+                    assertThat(local.knowsOutput(team, entry.id(), output.id(), "other-native"))
+                            .isFalse();
+                    assertThat(local.knowsOutput("another-team", entry.id(), output.id(), output.upstreamId()))
+                            .isFalse();
+                }
                 // A transient write error with no durable conflict must retry in the background.
                 failEventOnce.set(true);
                 try (var ticket = reserve(local, deadline)) {
@@ -335,6 +414,8 @@ class LlmLocalJobStoreTest {
                 assertThat(local.knowsOutput(team, entry.id(), output.id(), "different-native"))
                         .isFalse();
                 assertThat(local.knowsOutput("another-team", entry.id(), output.id(), output.upstreamId()))
+                        .isFalse();
+                assertThat(local.knowsOutput(team, "another-job", output.id(), output.upstreamId()))
                         .isFalse();
                 try (var ticket = reserve(local, deadline)) {
                     var newer = new LlmJobStore.Snapshot("{}", "cancelled", true, null, null, null, null);
@@ -366,6 +447,12 @@ class LlmLocalJobStoreTest {
                     Thread.sleep(25);
                 assertThat(local.findBound(team, otherJob.kind(), otherJob.id()))
                         .isPresent();
+                var first = local.list(team, token.jti(), entry.kind(), null, 1);
+                assertThat(first.data()).containsExactly(otherJob);
+                assertThat(first.hasMore()).isTrue();
+                var last = local.list(team, token.jti(), entry.kind(), otherJob.id(), 1);
+                assertThat(last.data()).extracting(LlmJobStore.Entry::id).containsExactly(entry.id());
+                assertThat(last.hasMore()).isFalse();
                 try (var ticket = reserve(local, deadline)) {
                     var completed = new LlmJobStore.Snapshot("{}", "succeeded", true, null, null, null, null);
                     local.update(otherJob, completed, List.of(output), ticket);
@@ -460,6 +547,8 @@ class LlmLocalJobStoreTest {
                 auth.set(authLoader.load());
                 assertThat(local.find(team, token.jti(), entry.kind(), entry.id()))
                         .isEmpty();
+                assertThatThrownBy(() -> local.list(team, token.jti(), entry.kind(), entry.id(), 1))
+                        .isInstanceOf(NoSuchElementException.class);
             }
         }
     }
