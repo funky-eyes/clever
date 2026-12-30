@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
@@ -23,6 +24,8 @@ import static icu.funkye.clever.llm.OpenAiChatJson.whole;
 
 /** Reuse of complete, normalized text completions. Authorization and inspection belong to the caller. */
 final class LlmExactChatCache {
+    private final ReentrantLock lock = new ReentrantLock();
+
     static final int MAX_TTL_SECONDS = LlmRegistry.ChatPolicy.MAX_CACHE_TTL_SECONDS;
     static final String TEXT_BLOCKS_SETTING = "CLEVER_LLM_CACHE_EXACT_TEXT_BLOCKS";
     static final String EXTENDED_TEXT_SETTING = "CLEVER_LLM_CACHE_EXACT_EXTENDED_TEXT";
@@ -362,12 +365,15 @@ final class LlmExactChatCache {
     SemanticHit readSimilar(LlmSemanticProbe.Result embedding, double threshold) {
         LlmSemanticChatCache.Match match;
         Entry entry;
-        synchronized (this) {
+        lock.lock();
+        try {
             // Select a vector and capture its immutable reply in one operation. A concurrent
             // refresh must never substitute a different reply under the same digest.
             match = index.find(embedding.query(), embedding.vector(), threshold);
             if (match == null) return null;
             entry = entries.get(match.key());
+        } finally {
+            lock.unlock();
         }
         var hit = decode(match.key(), entry);
         return hit == null ? null : new SemanticHit(match.key(), match.similarity(), hit);
@@ -396,17 +402,27 @@ final class LlmExactChatCache {
                 .put("created", Instant.now().getEpochSecond());
     }
 
-    synchronized void promote(Key matched, Key requested, Hit served) {
-        if (matched.equals(requested) || lookup(matched) != served.entry() || lookup(requested) != null) return;
-        save(requested, served.entry());
+    void promote(Key matched, Key requested, Hit served) {
+        lock.lock();
+        try {
+            if (matched.equals(requested) || lookup(matched) != served.entry() || lookup(requested) != null) return;
+            save(requested, served.entry());
+        } finally {
+            lock.unlock();
+        }
     }
 
-    private synchronized Entry lookup(Key key) {
-        var entry = entries.get(key);
-        if (entry == null || !entry.expired(ticker.getAsLong())) return entry;
-        bytes -= entries.remove(key).replay().length;
-        index.remove(key);
-        return null;
+    private Entry lookup(Key key) {
+        lock.lock();
+        try {
+            var entry = entries.get(key);
+            if (entry == null || !entry.expired(ticker.getAsLong())) return entry;
+            bytes -= entries.remove(key).replay().length;
+            index.remove(key);
+            return null;
+        } finally {
+            lock.unlock();
+        }
     }
 
     boolean put(Key key, GatewayResponse response, int ttlSeconds) {
@@ -438,10 +454,13 @@ final class LlmExactChatCache {
         byte[] encoded = JSON.writeValueAsBytes(replay);
         if (maxEntries < 1 || encoded.length > maxBytes) return false;
         if (backend == LlmRegistry.CacheBackend.SHARED) return shared.put(key, encoded, ttlSeconds, semantic);
-        synchronized (this) {
+        lock.lock();
+        try {
             long now = ticker.getAsLong();
             save(key, new Entry(encoded, now + TimeUnit.SECONDS.toNanos(ttlSeconds)));
             if (semantic != null) index.put(semantic.query(), semantic.vector(), key, ttlSeconds, now);
+        } finally {
+            lock.unlock();
         }
         return true;
     }

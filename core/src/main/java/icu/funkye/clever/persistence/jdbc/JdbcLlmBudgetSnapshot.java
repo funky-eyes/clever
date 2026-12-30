@@ -67,6 +67,43 @@ public record JdbcLlmBudgetSnapshot(
     private record AggregateKey(
             String team, LlmSpendStore.Scope scope, LlmSpendStore.Currency currency, LlmSpendStore.Window window) {}
 
+    private static LlmSpendStore.BudgetState teamState(Connection c, String team, LlmSpendStore.Budget budget, long now)
+            throws SQLException {
+        if ("PostgreSQL".equals(c.getMetaData().getDatabaseProductName())) {
+            var window = budget.period().window(now, budget.timezone());
+            // Only a fully settled projection can represent the estimated/held/uncertain split.
+            // Check legacy markers and the projection in one statement, against one MVCC snapshot.
+            try (var s = JdbcLlmSpendStore.statement(
+                            c,
+                            """
+                SELECT settled_amount FROM clever_llm_budget_balance
+                WHERE team_id=? AND scope_kind='TEAM' AND target_key=? AND policy_version=? AND currency=?
+                  AND starts_at_ms=? AND resets_at_ms=? AND pending_amount=0
+                  AND NOT EXISTS (SELECT 1 FROM clever_llm_spend WHERE team_id=? AND balance_phase IN (0,1))
+                  AND NOT EXISTS (SELECT 1 FROM clever_llm_spend WHERE team_id=? AND balance_phase=2
+                                   AND quote_state IN ('uncertain','pending'))
+                """,
+                            team,
+                            StableKeyHash.sha256(team),
+                            budget.version(),
+                            budget.currency().name(),
+                            window.startsAtMs(),
+                            window.resetsAtMs(),
+                            team,
+                            team);
+                    var row = s.executeQuery()) {
+                if (row.next())
+                    return new LlmSpendStore.BudgetState(
+                            budget,
+                            window.startsAtMs(),
+                            window.resetsAtMs(),
+                            new LlmSpendStore.Totals(
+                                    budget.currency(), row.getBigDecimal(1), BigDecimal.ZERO, BigDecimal.ZERO));
+            }
+        }
+        return JdbcLlmSpendStore.state(c, team, budget, now);
+    }
+
     static JdbcLlmBudgetSnapshot load(Connection c) throws SQLException {
         long now = JdbcLlmQuotaStore.now(c);
         var teams = new HashMap<String, LlmSpendStore.BudgetState>();
@@ -83,7 +120,7 @@ public record JdbcLlmBudgetSnapshot(
                         rows.getBigDecimal(4),
                         LlmSpendStore.Period.valueOf(rows.getString(5)),
                         rows.getString(6));
-                teams.put(rows.getString(1), JdbcLlmSpendStore.state(c, rows.getString(1), budget, now));
+                teams.put(rows.getString(1), teamState(c, rows.getString(1), budget, now));
             }
         }
         var groups = new HashMap<AggregateKey, Map<ScopedKey, LlmSpendStore.ScopedBudget>>();
@@ -104,8 +141,22 @@ public record JdbcLlmBudgetSnapshot(
         }
         var scoped = new HashMap<ScopedKey, LlmSpendStore.ScopedBudgetState>();
         var members = new HashMap<ScopedKey, LlmSpendStore.Totals>();
+        if ("PostgreSQL".equals(c.getMetaData().getDatabaseProductName())) {
+            loadSharedWindows(c, groups, scoped, members, now);
+        } else {
+            for (var entry : groups.entrySet()) {
+                loadScopedTotals(c, entry.getKey(), entry.getValue(), scoped, members, now);
+            }
+        }
         for (var entry : groups.entrySet()) {
-            loadScopedTotals(c, entry.getKey(), entry.getValue(), scoped, members, now);
+            var window = entry.getKey().window();
+            var zero = new LlmSpendStore.Totals(
+                    entry.getKey().currency(), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
+            entry.getValue()
+                    .forEach((target, budget) -> scoped.put(
+                            target,
+                            new LlmSpendStore.ScopedBudgetState(
+                                    budget, window.startsAtMs(), window.resetsAtMs(), zero)));
         }
         var conditional = new HashMap<String, List<LlmSpendStore.ConditionalBudgetState>>();
         try (var s = c.prepareStatement(
@@ -120,6 +171,58 @@ public record JdbcLlmBudgetSnapshot(
             }
         }
         return new JdbcLlmBudgetSnapshot(teams, scoped, conditional, members, JdbcLlmBudgetTags.snapshot(c));
+    }
+
+    private record SharedWindow(LlmSpendStore.Currency currency, LlmSpendStore.Window window) {}
+
+    // Aggregate the ledger join once per currency and time range. Each grouping set includes
+    // team_id; an identically named caller or member of another team must never share a total.
+    private static void loadSharedWindows(
+            Connection c,
+            Map<AggregateKey, Map<ScopedKey, LlmSpendStore.ScopedBudget>> groups,
+            Map<ScopedKey, LlmSpendStore.ScopedBudgetState> scoped,
+            Map<ScopedKey, LlmSpendStore.Totals> members,
+            long now)
+            throws SQLException {
+        var windows = new HashMap<SharedWindow, java.util.Set<String>>();
+        for (var key : groups.keySet()) {
+            windows.computeIfAbsent(
+                            new SharedWindow(key.currency(), key.window()), ignored -> new java.util.TreeSet<>())
+                    .add(key.team());
+        }
+        for (var entry : windows.entrySet()) {
+            var key = entry.getKey();
+            var teams = List.copyOf(entry.getValue());
+            var window = key.window();
+            for (int start = 0; start < teams.size(); start += 256) {
+                var chunk = teams.subList(start, Math.min(start + 256, teams.size()));
+                String sql = JdbcLlmSpendStore.SCOPED_SUMS.replace(
+                                "SELECT s.currency,",
+                                """
+                            SELECT s.currency,s.team_id,
+                              CASE WHEN GROUPING(u.caller_id)=0 THEN 'CALLER'
+                                   WHEN GROUPING(u.member_id)=0 THEN 'MEMBER' ELSE 'PROVIDER' END,
+                              COALESCE(u.caller_id,u.member_id,u.provider_id),
+                            """)
+                        + " IN (" + String.join(",", java.util.Collections.nCopies(chunk.size(), "?")) + ")"
+                        + " AND s.currency=? AND s.admitted_ms>=? AND s.admitted_ms<?"
+                        + " GROUP BY s.currency,s.team_id,GROUPING SETS ((u.caller_id),(u.member_id),(u.provider_id))";
+                var args = new ArrayList<Object>();
+                args.add(now);
+                args.add(now);
+                args.addAll(chunk);
+                java.util.Collections.addAll(args, key.currency().name(), window.startsAtMs(), window.resetsAtMs());
+                try (var statement = JdbcLlmSpendStore.statement(c, sql, args.toArray());
+                        var rows = statement.executeQuery()) {
+                    while (rows.next()) {
+                        var scope = LlmSpendStore.Scope.valueOf(rows.getString(3));
+                        var group = new AggregateKey(rows.getString(2), scope, key.currency(), window);
+                        var budgets = groups.get(group);
+                        if (budgets != null) putTotal(rows, 4, group, budgets, scoped, members);
+                    }
+                }
+            }
+        }
     }
 
     // One aggregation per window, retaining only targets with a configured budget.
@@ -142,25 +245,34 @@ public record JdbcLlmBudgetSnapshot(
         try (var statement = JdbcLlmSpendStore.statement(
                         c, sql, now, now, key.team(), currency.name(), window.startsAtMs(), window.resetsAtMs());
                 var rows = statement.executeQuery()) {
-            while (rows.next()) {
-                String id = rows.getString(2);
-                if (id == null) continue;
-                var target = new ScopedKey(key.team(), key.scope(), StableKeyHash.sha256(id));
-                var total = new LlmSpendStore.Totals(
-                        currency, rows.getBigDecimal(3), rows.getBigDecimal(4), rows.getBigDecimal(5));
-                if (key.scope() == LlmSpendStore.Scope.MEMBER) {
-                    members.put(target, total);
-                    continue;
-                }
-                var budget = remaining.remove(target);
-                if (budget == null) continue;
-                scoped.put(
-                        target,
-                        new LlmSpendStore.ScopedBudgetState(budget, window.startsAtMs(), window.resetsAtMs(), total));
-            }
+            while (rows.next()) putTotal(rows, 2, key, remaining, scoped, members);
         }
-        var zero = new LlmSpendStore.Totals(currency, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
-        remaining.forEach((target, budget) -> scoped.put(
-                target, new LlmSpendStore.ScopedBudgetState(budget, window.startsAtMs(), window.resetsAtMs(), zero)));
+    }
+
+    private static void putTotal(
+            java.sql.ResultSet rows,
+            int column,
+            AggregateKey key,
+            Map<ScopedKey, LlmSpendStore.ScopedBudget> remaining,
+            Map<ScopedKey, LlmSpendStore.ScopedBudgetState> scoped,
+            Map<ScopedKey, LlmSpendStore.Totals> members)
+            throws SQLException {
+        String id = rows.getString(column);
+        if (id == null) return;
+        var target = new ScopedKey(key.team(), key.scope(), StableKeyHash.sha256(id));
+        var total = new LlmSpendStore.Totals(
+                key.currency(),
+                rows.getBigDecimal(column + 1),
+                rows.getBigDecimal(column + 2),
+                rows.getBigDecimal(column + 3));
+        if (key.scope() == LlmSpendStore.Scope.MEMBER) {
+            members.put(target, total);
+            return;
+        }
+        var budget = remaining.remove(target);
+        if (budget == null) return;
+        var window = key.window();
+        scoped.put(
+                target, new LlmSpendStore.ScopedBudgetState(budget, window.startsAtMs(), window.resetsAtMs(), total));
     }
 }

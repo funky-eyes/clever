@@ -109,7 +109,7 @@ class LlmAccountingLifecycleTest {
                     : new LlmLocalAccounting(usage, queue, prices, events::add, LlmBillingHealth.fromSystem());
             try (prices;
                     var store = new LlmAsyncUsageStore(usage, queue, accounting, null, events::add, 8, () -> {
-                        assertThat(Thread.holdsLock(accounting.quotas)).isTrue();
+                        assertThat(accounting.quotas.heldByCurrentThread()).isTrue();
                         return clock.get();
                     })) {
                 var delayed = workers.submit(() -> {
@@ -218,7 +218,7 @@ class LlmAccountingLifecycleTest {
                     : new LlmLocalAccounting(usage, queue, prices, events::add, LlmBillingHealth.fromSystem());
             try (prices;
                     var store = new LlmAsyncUsageStore(usage, queue, accounting, null, events::add, 8, () -> {
-                        assertThat(Thread.holdsLock(accounting.quotas)).isTrue();
+                        assertThat(accounting.quotas.heldByCurrentThread()).isTrue();
                         return clock.get();
                     })) {
                 assertThat(store.beginRoutedAdmission(FIRST, "caller", MODEL, true, 0, 60000, false, route, null)

@@ -16,11 +16,14 @@ import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.zip.GZIPOutputStream;
 
 /** Delivers a bounded, independent stream of committed LLM usage to one configured sink. */
 final class LlmUsageExportWorker implements AutoCloseable {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private static final Logger LOG = LoggerFactory.getLogger(LlmUsageExportWorker.class);
     static final int QUEUE_CAPACITY = 1024;
     private static final int BATCH_SIZE = 64;
@@ -118,10 +121,15 @@ final class LlmUsageExportWorker implements AutoCloseable {
         return compressed.toByteArray();
     }
 
-    private synchronized void record(Pending event) {
-        if (!running || !pending.offer(event)) {
-            metrics.dropped(1);
-            overflow.set(true);
+    private void record(Pending event) {
+        lock.lock();
+        try {
+            if (!running || !pending.offer(event)) {
+                metrics.dropped(1);
+                overflow.set(true);
+            }
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -205,8 +213,11 @@ final class LlmUsageExportWorker implements AutoCloseable {
     @Override
     public void close() throws InterruptedException {
         detach.run();
-        synchronized (this) {
+        lock.lock();
+        try {
             running = false;
+        } finally {
+            lock.unlock();
         }
         try {
             if (!worker.join(CLOSE_TIME)) {

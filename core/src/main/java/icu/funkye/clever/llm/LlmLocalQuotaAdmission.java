@@ -14,10 +14,13 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 
 /** Per-process quota accounting. No database operation runs on the request thread. */
 final class LlmLocalQuotaAdmission {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private static final long MINUTE = 60_000, DAY = 86_400_000;
     private static final int MAX_ACTIVE = 8192;
     private static final int MAX_COUNTERS = 65_536;
@@ -408,28 +411,37 @@ final class LlmLocalQuotaAdmission {
         return begin(snapshot, attempt, metered, clock, null);
     }
 
-    synchronized Result begin(
+    boolean heldByCurrentThread() {
+        return lock.isHeldByCurrentThread();
+    }
+
+    Result begin(
             JdbcLlmQuotaSnapshot snapshot,
             LlmAccountingAttempt attempt,
             boolean metered,
             LongSupplier clock,
             LlmRequestQuota.Claim claim) {
-        // Sample under the window lock. Only opt-in conditional tokens take a new sample on completion.
-        attempt.started = clock.getAsLong();
-        return begin(
-                snapshot,
-                attempt.key,
-                attempt.credential,
-                attempt.model,
-                attempt.started,
-                attempt.leaseMillis,
-                metered,
-                !attempt.countOnly && attempt.route.kind() != LlmRoutingSignal.Kind.FUN_ASR,
-                clock,
-                claim);
+        lock.lock();
+        try {
+            // Sample under the window lock. Only opt-in conditional tokens take a new sample on completion.
+            attempt.started = clock.getAsLong();
+            return begin(
+                    snapshot,
+                    attempt.key,
+                    attempt.credential,
+                    attempt.model,
+                    attempt.started,
+                    attempt.leaseMillis,
+                    metered,
+                    !attempt.countOnly && attempt.route.kind() != LlmRoutingSignal.Kind.FUN_ASR,
+                    clock,
+                    claim);
+        } finally {
+            lock.unlock();
+        }
     }
 
-    synchronized Result begin(
+    Result begin(
             JdbcLlmQuotaSnapshot snapshot,
             LlmUsageStore.Key request,
             String credential,
@@ -437,7 +449,12 @@ final class LlmLocalQuotaAdmission {
             long now,
             long leaseMillis,
             boolean metered) {
-        return begin(snapshot, request, credential, model, now, leaseMillis, metered, metered, () -> now, null);
+        lock.lock();
+        try {
+            return begin(snapshot, request, credential, model, now, leaseMillis, metered, metered, () -> now, null);
+        } finally {
+            lock.unlock();
+        }
     }
 
     private Result begin(
@@ -487,8 +504,13 @@ final class LlmLocalQuotaAdmission {
         return result;
     }
 
-    synchronized void activate(LlmUsageStore.Key key) {
-        deadlines.add(active.get(key));
+    void activate(LlmUsageStore.Key key) {
+        lock.lock();
+        try {
+            deadlines.add(active.get(key));
+        } finally {
+            lock.unlock();
+        }
     }
 
     private void checkLimits(
@@ -609,36 +631,47 @@ final class LlmLocalQuotaAdmission {
         }
     }
 
-    synchronized void finish(LlmUsageStore.Key request, LlmUsageStore.Counts counts) {
-        var attempt = release(request);
-        if (attempt == null) return;
-        long settled = estimates.tokens(counts);
-        if (settled < 0) return;
-        if (attempt.completion() != null && settled > 0) attempt.completion().charge(settled);
-        for (var rate : attempt.rates()) {
-            if (rate.tokens != null) rate.tokens = rate.tokens.add(BigInteger.valueOf(settled - 1));
-        }
-        if (!attempt.metered()) return;
-        var delta = BigDecimal.valueOf(settled - 1);
-        for (var state : attempt.limits()) {
-            if (state.minute == attempt.started() / MINUTE) state.minuteTokens = state.minuteTokens.add(delta);
-            if (state.day == attempt.started() / DAY) state.dayTokens = state.dayTokens.add(delta);
+    void finish(LlmUsageStore.Key request, LlmUsageStore.Counts counts) {
+        lock.lock();
+        try {
+            var attempt = release(request);
+            if (attempt == null) return;
+            long settled = estimates.tokens(counts);
+            if (settled < 0) return;
+            if (attempt.completion() != null && settled > 0)
+                attempt.completion().charge(settled);
+            for (var rate : attempt.rates()) {
+                if (rate.tokens != null) rate.tokens = rate.tokens.add(BigInteger.valueOf(settled - 1));
+            }
+            if (!attempt.metered()) return;
+            var delta = BigDecimal.valueOf(settled - 1);
+            for (var state : attempt.limits()) {
+                if (state.minute == attempt.started() / MINUTE) state.minuteTokens = state.minuteTokens.add(delta);
+                if (state.day == attempt.started() / DAY) state.dayTokens = state.dayTokens.add(delta);
+            }
+        } finally {
+            lock.unlock();
         }
     }
 
     /** Undo an admission when a later local gate rejects before dispatch. */
-    synchronized void cancel(LlmUsageStore.Key request) {
-        var attempt = release(request);
-        if (attempt == null) return;
-        for (var state : attempt.limits()) {
-            if (state.minute == attempt.started() / MINUTE) {
-                state.requests--;
-                if (attempt.metered()) state.minuteTokens = state.minuteTokens.subtract(BigDecimal.ONE);
+    void cancel(LlmUsageStore.Key request) {
+        lock.lock();
+        try {
+            var attempt = release(request);
+            if (attempt == null) return;
+            for (var state : attempt.limits()) {
+                if (state.minute == attempt.started() / MINUTE) {
+                    state.requests--;
+                    if (attempt.metered()) state.minuteTokens = state.minuteTokens.subtract(BigDecimal.ONE);
+                }
+                if (attempt.metered() && state.day == attempt.started() / DAY)
+                    state.dayTokens = state.dayTokens.subtract(BigDecimal.ONE);
             }
-            if (attempt.metered() && state.day == attempt.started() / DAY)
-                state.dayTokens = state.dayTokens.subtract(BigDecimal.ONE);
+            for (var rate : attempt.rates()) rate.cancel();
+        } finally {
+            lock.unlock();
         }
-        for (var rate : attempt.rates()) rate.cancel();
     }
 
     private static LlmQuotaStore.Refusal refusal(LlmQuotaStore.Limits limits, State state, long now, boolean metered) {

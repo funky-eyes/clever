@@ -11,6 +11,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -37,8 +38,10 @@ class ReplicaTokenBucketContentionTest {
         try (var callers = Executors.newFixedThreadPool(2)) {
             Future<RateLimitResult> active;
             Future<RateLimitResult> change;
-            synchronized (entry) {
-                active = awaitContender(callers, 1, Thread.State.BLOCKED);
+            var entryLock = (ReentrantLock) read(entry, "lock");
+            entryLock.lock();
+            try {
+                active = awaitContender(callers, 1, Thread.State.WAITING);
                 assertThat(users.get()).isOne();
                 var interrupted = callers.submit(() -> {
                     Thread.currentThread().interrupt();
@@ -49,6 +52,8 @@ class ReplicaTokenBucketContentionTest {
                         .hasRootCauseMessage("rate-limit operation interrupted");
                 assertThat(users.get()).isOne();
                 change = awaitContender(callers, 2, Thread.State.TIMED_WAITING);
+            } finally {
+                entryLock.unlock();
             }
             assertThat(active.get(5, TimeUnit.SECONDS).allowed()).isFalse();
             assertThat(change.get(5, TimeUnit.SECONDS).allowed()).isFalse();

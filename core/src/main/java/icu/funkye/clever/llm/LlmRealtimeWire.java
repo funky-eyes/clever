@@ -10,6 +10,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 
 final class LlmRealtimeWire {
@@ -163,6 +164,8 @@ final class LlmRealtimeWire {
 
     /** Bounded session ledger. A response or transcribed audio part contributes usage once. */
     static final class Usage {
+        private final ReentrantLock lock = new ReentrantLock();
+
         private record Completion(String id, int contentIndex) {}
 
         private final Set<Completion> done = new HashSet<>();
@@ -173,22 +176,29 @@ final class LlmRealtimeWire {
         private boolean cacheKnown = true;
         private boolean complete = true;
 
-        synchronized boolean observe(ObjectNode event) {
-            String type = event.path("type").stringValue(null);
-            if ("conversation.item.input_audio_transcription.completed".equals(type)) {
-                var usage = event.path("usage");
-                // Some ASR models report seconds. A duration is not a token count.
-                if (!"tokens".equals(usage.path("type").stringValue(null))) return true;
-                String itemId = event.path("item_id").stringValue(null);
-                var index = event.path("content_index");
-                if (!validId(itemId) || !index.isIntegralNumber() || !index.canConvertToInt() || index.intValue() < 0)
-                    return false;
-                return record(new Completion(itemId, index.intValue()), usage, true);
+        boolean observe(ObjectNode event) {
+            lock.lock();
+            try {
+                String type = event.path("type").stringValue(null);
+                if ("conversation.item.input_audio_transcription.completed".equals(type)) {
+                    var usage = event.path("usage");
+                    // Some ASR models report seconds. A duration is not a token count.
+                    if (!"tokens".equals(usage.path("type").stringValue(null))) return true;
+                    String itemId = event.path("item_id").stringValue(null);
+                    var index = event.path("content_index");
+                    if (!validId(itemId)
+                            || !index.isIntegralNumber()
+                            || !index.canConvertToInt()
+                            || index.intValue() < 0) return false;
+                    return record(new Completion(itemId, index.intValue()), usage, true);
+                }
+                if (!"response.done".equals(type)) return true;
+                var response = event.path("response");
+                String id = response.path("id").stringValue(null);
+                return validId(id) && record(new Completion(id, -1), response.path("usage"), false);
+            } finally {
+                lock.unlock();
             }
-            if (!"response.done".equals(type)) return true;
-            var response = event.path("response");
-            String id = response.path("id").stringValue(null);
-            return validId(id) && record(new Completion(id, -1), response.path("usage"), false);
         }
 
         private boolean record(Completion completion, JsonNode usage, boolean transcription) {
@@ -219,14 +229,24 @@ final class LlmRealtimeWire {
             return id != null && EVENT_ITEM_ID.matcher(id).matches();
         }
 
-        synchronized boolean hasCapacity() {
-            return done.size() < MAX_COMPLETIONS;
+        boolean hasCapacity() {
+            lock.lock();
+            try {
+                return done.size() < MAX_COMPLETIONS;
+            } finally {
+                lock.unlock();
+            }
         }
 
-        synchronized LlmUsageStore.Counts counts() {
-            return hasUsage && complete
-                    ? new LlmUsageStore.Counts(input, output, cacheKnown ? cached : null, input + output)
-                    : null;
+        LlmUsageStore.Counts counts() {
+            lock.lock();
+            try {
+                return hasUsage && complete
+                        ? new LlmUsageStore.Counts(input, output, cacheKnown ? cached : null, input + output)
+                        : null;
+            } finally {
+                lock.unlock();
+            }
         }
 
         private static long token(JsonNode value) {

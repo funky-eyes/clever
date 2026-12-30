@@ -4,6 +4,7 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 
 import java.sql.SQLException;
+import java.util.List;
 
 /** Local spend and token reservations with deferred, idempotent ledger writes. */
 final class LlmLocalAccounting extends LlmAccountingStrategy {
@@ -11,6 +12,7 @@ final class LlmLocalAccounting extends LlmAccountingStrategy {
     private final LlmBillingHealth health;
     private final LlmUsageWriteQueue queue;
     private final LlmLocalBudgetAdmission budgets;
+    private final JdbcLlmUsageStore durable;
     private final LlmJdbcUsageEventConsumer jdbc;
     private final LlmUsageEventPublisher publisher;
 
@@ -35,9 +37,10 @@ final class LlmLocalAccounting extends LlmAccountingStrategy {
         this.health = health;
         this.queue = queue;
         this.budgets = new LlmLocalBudgetAdmission(health);
+        this.durable = durable;
         this.jdbc = new LlmJdbcUsageEventConsumer(durable);
         this.publisher = supplied == null
-                ? queue.publisher(this::deliver)
+                ? queue.batchPublisher(this::deliver, this::deliverBatch)
                 : event -> {
                     try {
                         if (event instanceof LlmUsageEvent.AttemptCompleted attempt) budgets.writing(attempt.key());
@@ -113,6 +116,25 @@ final class LlmLocalAccounting extends LlmAccountingStrategy {
             health.failed();
         }
         return true;
+    }
+
+    private boolean deliverBatch(List<LlmUsageEvent> events) throws SQLException {
+        if (!events.stream().allMatch(JdbcLlmUsageStore::batchable)) return false;
+        boolean priced = false;
+        for (var event : events) {
+            if (event instanceof LlmUsageEvent.AttemptCompleted attempt) {
+                budgets.writing(attempt.key());
+                priced = true;
+            }
+        }
+        try {
+            if (!durable.recordBatch(events)) return false;
+            if (priced) health.delivered();
+            return true;
+        } catch (SQLException | RuntimeException failure) {
+            if (priced) health.failed();
+            throw failure;
+        }
     }
 
     private void deliver(LlmUsageEvent event) throws SQLException {

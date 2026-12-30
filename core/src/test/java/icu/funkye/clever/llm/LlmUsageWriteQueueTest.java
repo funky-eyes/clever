@@ -26,14 +26,245 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmUsageWriteQueueTest {
     @Test
+    void memoryBatchWindowDefaultsToOneSecondAndAcceptsAnExplicitOverride() {
+        String key = "CLEVER_LLM_USAGE_WRITE_BATCH_WINDOW_MS";
+        assertThat(LlmUsageWriteQueue.batchWindowMillisFrom(Map.of())).isEqualTo(1000);
+        assertThat(LlmUsageWriteQueue.batchWindowMillisFrom(Map.of(key, "  "))).isEqualTo(1000);
+        assertThat(LlmUsageWriteQueue.batchWindowMillisFrom(Map.of(key, " 40 ")))
+                .isEqualTo(40);
+        assertThat(LlmUsageWriteQueue.batchWindowMillisFrom(Map.of(key, "0"))).isZero();
+        for (String invalid : List.of("-1", "bad", "2147483648")) {
+            assertThatThrownBy(() -> LlmUsageWriteQueue.batchWindowMillisFrom(Map.of(key, invalid)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(key);
+        }
+    }
+
+    @Test
+    void memoryBatchesUseOneSecondFromPublicationWithoutDelayingTheSameRequestTwice() throws Exception {
+        var first = new CountDownLatch(1);
+        var both = new CountDownLatch(2);
+        var received = new CopyOnWriteArrayList<LlmUsageEvent>();
+        try (var queue = new LlmUsageWriteQueue(new PlatformRuntimeMetrics())) {
+            var publisher = queue.batchPublisher(received::add, events -> {
+                received.addAll(events);
+                first.countDown();
+                both.countDown();
+                return true;
+            });
+            var a = explanation("same", 200);
+            var b = explanation("same", 201);
+            long started = System.nanoTime();
+            assertThat(publisher.publish(a)).isTrue();
+            assertThat(publisher.publish(b)).isTrue();
+            assertThat(first.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(System.nanoTime() - started)
+                    .as("default collection window in nanoseconds")
+                    .isGreaterThanOrEqualTo(TimeUnit.SECONDS.toNanos(1));
+            assertThat(both.await(750, TimeUnit.MILLISECONDS)).isTrue();
+            assertThat(received).containsExactly(a, b);
+        }
+    }
+
+    @Test
+    void fullBatchDoesNotWaitForTheRestOfTheWindow() throws Exception {
+        var full = new CountDownLatch(1);
+        var busy = new CountDownLatch(3);
+        var release = new CountDownLatch(1);
+        try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled(), 256, Duration.ofSeconds(5))) {
+            try {
+                // Leave one consumer available so the 128 independent events form a single batch.
+                for (int n = 0; n < 3; n++) {
+                    assertThat(queue.submitLocal(n, () -> {
+                                busy.countDown();
+                                try {
+                                    release.await();
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                    throw new SQLException(e);
+                                }
+                            }))
+                            .isTrue();
+                }
+                assertThat(busy.await(3, TimeUnit.SECONDS)).isTrue();
+                var publisher = queue.batchPublisher(event -> {}, events -> {
+                    if (events.size() == 128) full.countDown();
+                    return true;
+                });
+                for (int n = 0; n < 128; n++) {
+                    assertThat(publisher.publish(explanation("full-" + n, 200))).isTrue();
+                }
+                assertThat(full.await(750, TimeUnit.MILLISECONDS)).isTrue();
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
+    void shutdownDrainsPartialBatchesBeforeTheCollectionWindowExpires() throws Exception {
+        var written = new CountDownLatch(1);
+        var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled(), 16, Duration.ofMillis(650));
+        try (queue) {
+            var publisher = queue.batchPublisher(event -> {}, events -> {
+                written.countDown();
+                return true;
+            });
+            assertThat(publisher.publish(explanation("closing", 200))).isTrue();
+            assertThat(written.await(150, TimeUnit.MILLISECONDS)).isFalse();
+        }
+        assertThat(written.getCount()).isZero();
+        assertThat(queue.queued()).isZero();
+    }
+
+    @Test
+    void transientBatchFailureRetriesIndependentHeadsWithoutReordering() throws Exception {
+        var metrics = new PlatformRuntimeMetrics();
+        var failed = new AtomicBoolean();
+        var received = new CopyOnWriteArrayList<LlmUsageEvent>();
+        try (var queue = new LlmUsageWriteQueue(
+                metrics, 1024, Duration.ofSeconds(10), new LlmUsageWriteQueue.RetrySettings(1, 10))) {
+            var publisher = queue.batchPublisher(received::add, events -> {
+                if (events.size() > 128
+                        || events.stream()
+                                        .map(LlmUsageEvent::requestId)
+                                        .distinct()
+                                        .count()
+                                != events.size()) throw new AssertionError("Invalid batch");
+                if (failed.compareAndSet(false, true)) throw new SQLTransientConnectionException("unavailable");
+                received.addAll(events);
+                return true;
+            });
+            for (int i = 0; i < 256; i++) {
+                assertThat(publisher.publish(explanation("id-" + i, 200))).isTrue();
+                assertThat(publisher.publish(explanation("id-" + i, 201))).isTrue();
+            }
+        }
+        assertThat(failed).isTrue();
+        assertThat(received).hasSize(512);
+        for (int i = 0; i < 256; i++) {
+            assertThat(received.indexOf(explanation("id-" + i, 200)))
+                    .isNotNegative()
+                    .isLessThan(received.indexOf(explanation("id-" + i, 201)));
+        }
+        assertThat(metrics.prometheus())
+                .contains("clever_llm_usage_write_pending 0", "clever_llm_usage_write_failures_total 0");
+    }
+
+    @Test
+    void oneInvalidRecordDoesNotPoisonOtherGroupsOrConsumers() throws Exception {
+        var received = new CopyOnWriteArrayList<LlmUsageEvent>();
+        var metrics = new PlatformRuntimeMetrics();
+        var batches = new AtomicInteger();
+        try (var queue = new LlmUsageWriteQueue(metrics)) {
+            var publisher = queue.batchPublisher(
+                    event -> {
+                        if (event.requestId().equals("id-3")) throw new SQLException("bad record", "22001");
+                        received.add(event);
+                    },
+                    events -> {
+                        batches.incrementAndGet();
+                        throw new SQLException("conflict", "23505");
+                    });
+            for (int i = 0; i < 128; i++)
+                assertThat(publisher.publish(explanation("id-" + i, 200))).isTrue();
+            assertThat(queue.publisher(received::add).publish(explanation("other", 204)))
+                    .isTrue();
+        }
+        assertThat(batches.get()).isPositive();
+        assertThat(received)
+                .hasSize(128)
+                .doesNotContain(explanation("id-3", 200))
+                .contains(explanation("other", 204));
+        assertThat(metrics.prometheus())
+                .contains("clever_llm_usage_write_pending 0", "clever_llm_usage_write_failures_total 1");
+    }
+
+    private static LlmUsageEvent.ExplanationCreated explanation(String id, int status) {
+        return new LlmUsageEvent.ExplanationCreated(
+                id,
+                new LlmUsageStore.ExplanationOwner("team", "caller", "identity", true),
+                new LlmUsageStore.RouteExplanation("alias", "ordered", status, "ok", List.of(), List.of()));
+    }
+
+    @Test
+    void exposesPendingWorkUntilCompletion() throws Exception {
+        var metrics = new PlatformRuntimeMetrics();
+        var gate = new CountDownLatch(1);
+        try (var queue = new LlmUsageWriteQueue(metrics)) {
+            try {
+                assertThat(queue.submit(() -> {
+                            try {
+                                gate.await();
+                            } catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                throw new SQLException(interrupted);
+                            }
+                        }))
+                        .isTrue();
+                assertThat(metrics.prometheus().lines().filter(l -> l.startsWith("clever_llm_usage_write_pending ")))
+                        .containsExactly("clever_llm_usage_write_pending 1");
+            } finally {
+                gate.countDown();
+            }
+        }
+        assertThat(metrics.prometheus()).contains("clever_llm_usage_write_pending 0");
+    }
+
+    @Test
+    void capacityDefaultsFollowAccountingModeAndAllowExplicitOverrides() {
+        String mode = "CLEVER_LLM_ACCOUNTING_MODE";
+        String capacity = "CLEVER_LLM_USAGE_WRITE_QUEUE_CAPACITY";
+        assertThat(LlmUsageWriteQueue.capacityFrom(Map.of())).isEqualTo(131_072);
+        assertThat(LlmUsageWriteQueue.capacityFrom(Map.of(mode, "memory", capacity, "  ")))
+                .isEqualTo(131_072);
+        assertThat(LlmUsageWriteQueue.capacityFrom(Map.of(mode, "database"))).isEqualTo(10_000);
+        for (String value : List.of("memory", "database")) {
+            assertThat(LlmUsageWriteQueue.capacityFrom(Map.of(mode, value, capacity, " 7 ")))
+                    .isEqualTo(7);
+            for (String invalid : List.of("0", "-1", "bad", "2147483648")) {
+                assertThatThrownBy(() -> LlmUsageWriteQueue.capacityFrom(Map.of(mode, value, capacity, invalid)))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining(capacity);
+            }
+        }
+    }
+
+    @Test
+    void memoryQueueDrainsABurstAndOnlyDropsTheOverflow() throws Exception {
+        var release = new CountDownLatch(1);
+        var delivered = new AtomicInteger();
+        var metrics = new PlatformRuntimeMetrics();
+        int capacity = LlmUsageWriteQueue.capacityFrom(Map.of("CLEVER_LLM_ACCOUNTING_MODE", "memory"));
+        try (var queue = new LlmUsageWriteQueue(metrics, capacity, Duration.ofSeconds(10))) {
+            // One FIFO group holds all writes behind its first entry until the boundary is checked.
+            try {
+                assertThat(queue.submit(() -> {
+                            try {
+                                release.await();
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                                throw new SQLException(e);
+                            }
+                            delivered.incrementAndGet();
+                        }))
+                        .isTrue();
+                LlmUsageWriteQueue.Write write = delivered::incrementAndGet;
+                int accepted = 1;
+                while (accepted < 131_072 && queue.submit(write)) accepted++;
+                assertThat(accepted).isEqualTo(131_072);
+                assertThat(queue.queued()).isEqualTo(accepted);
+                assertThat(queue.submit(write)).isFalse();
+            } finally {
+                release.countDown();
+            }
+        }
+        assertThat(delivered).hasValue(131_072);
+        assertThat(metrics.prometheus()).contains("clever_llm_usage_write_failures_total 1");
+    }
+
+    @Test
     void retrySettingsDefaultAndValidateOperatorValues() {
-        assertThat(LlmUsageWriteQueue.capacityFrom(Map.of())).isEqualTo(10_000);
-        assertThat(LlmUsageWriteQueue.capacityFrom(Map.of("CLEVER_LLM_USAGE_WRITE_QUEUE_CAPACITY", "  ")))
-                .isEqualTo(10_000);
-        assertThat(LlmUsageWriteQueue.capacityFrom(Map.of("CLEVER_LLM_USAGE_WRITE_QUEUE_CAPACITY", "7")))
-                .isEqualTo(7);
-        assertThatThrownBy(() -> LlmUsageWriteQueue.capacityFrom(Map.of("CLEVER_LLM_USAGE_WRITE_QUEUE_CAPACITY", "0")))
-                .isInstanceOf(IllegalArgumentException.class);
         assertThat(LlmUsageWriteQueue.RetrySettings.from(Map.of()))
                 .isEqualTo(new LlmUsageWriteQueue.RetrySettings(3, 1000));
         assertThat(LlmUsageWriteQueue.RetrySettings.from(Map.of(

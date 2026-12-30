@@ -12,7 +12,6 @@ public record ShadowSnapshotSettings(
     public static final String MAX_STALENESS = "CLEVER_SNAPSHOT_MAX_STALENESS_MS";
     public static final String REFRESH_INTERVAL = "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS";
     public static final String OUTAGE_MAX_AGE = "CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS";
-    private static final long DEFAULT_REFRESH_NANOS = Duration.ofMillis(1_250).toNanos();
 
     public static ShadowSnapshotSettings fromSystem() {
         return from(RuntimeSettings.getenv());
@@ -30,16 +29,21 @@ public record ShadowSnapshotSettings(
         String rawAge = values.get(MAX_STALENESS);
         Duration max = rawAge == null ? BoundedSnapshot.DEFAULT_MAX_STALENESS : milliseconds(rawAge, MAX_STALENESS, 2);
         String rawRefresh = values.get(REFRESH_INTERVAL);
-        Duration refresh = rawRefresh == null
-                ? Duration.ofNanos(Math.min(DEFAULT_REFRESH_NANOS, max.toNanos() / 4))
-                : milliseconds(rawRefresh, REFRESH_INTERVAL, 1);
-        if (refresh.compareTo(max) >= 0) {
-            throw new IllegalArgumentException(REFRESH_INTERVAL + " must be below " + MAX_STALENESS);
+        Duration refresh = rawRefresh == null ? defaultInterval(max) : milliseconds(rawRefresh, REFRESH_INTERVAL, 1);
+        if (refresh.compareTo(max) > 0) {
+            throw new IllegalArgumentException(REFRESH_INTERVAL + " must not exceed " + MAX_STALENESS);
         }
         String rawOutage = values.get(OUTAGE_MAX_AGE);
         Duration outage =
                 rawOutage == null ? BoundedSnapshot.DEFAULT_OUTAGE_MAX_AGE : milliseconds(rawOutage, OUTAGE_MAX_AGE, 0);
         return new ShadowSnapshotSettings(enabled, max, refresh, outage);
+    }
+
+    private static Duration defaultInterval(Duration max) {
+        // Preserve the existing cadence for explicit sub-five-second freshness policies.
+        return max.compareTo(BoundedSnapshot.DEFAULT_MAX_STALENESS) < 0
+                ? max.dividedBy(4)
+                : BoundedSnapshot.DEFAULT_MAX_STALENESS;
     }
 
     private static Duration milliseconds(String raw, String setting, long minimum) {

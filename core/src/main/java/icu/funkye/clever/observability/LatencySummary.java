@@ -5,6 +5,7 @@ import org.HdrHistogram.Recorder;
 
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 
 /** Fixed-cardinality rolling percentile estimate with no request-thread monitor or exported buckets. */
@@ -81,6 +82,8 @@ final class LatencySummary {
     }
 
     static final class Window {
+        private final ReentrantLock lock = new ReentrantLock();
+
         private final long epoch;
         private final Recorder recorder = new Recorder(LOWEST_NANOS, MAX_NANOS, PRECISION);
         private Histogram accumulated;
@@ -90,13 +93,18 @@ final class LatencySummary {
             this.epoch = epoch;
         }
 
-        // Scrapes serialize only with other scrapes; Recorder.recordValue never takes this monitor.
-        private synchronized void collectInto(Histogram aggregate) {
-            Histogram interval = recorder.getIntervalHistogram(recyclable);
-            if (accumulated == null) accumulated = interval.copy();
-            else accumulated.add(interval);
-            recyclable = interval;
-            aggregate.add(accumulated);
+        // Only scrapes take this lock. Recorder.recordValue runs independently.
+        private void collectInto(Histogram aggregate) {
+            lock.lock();
+            try {
+                Histogram interval = recorder.getIntervalHistogram(recyclable);
+                if (accumulated == null) accumulated = interval.copy();
+                else accumulated.add(interval);
+                recyclable = interval;
+                aggregate.add(accumulated);
+            } finally {
+                lock.unlock();
+            }
         }
     }
 }

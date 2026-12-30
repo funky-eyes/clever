@@ -69,12 +69,12 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             """;
     // The spend row already identifies the team. Avoid joining every charge to usage while holding admission locks.
     private static final String TEAM_SUMS = AMOUNTS + "FROM clever_llm_spend s WHERE s.team_id=?";
-    static final String SUMS = AMOUNTS
+    static final String SCOPED_SUMS = AMOUNTS
             + """
             FROM clever_llm_usage u JOIN clever_llm_spend s
               ON u.request_id=s.request_id AND u.attempt_no=s.attempt_no
-            WHERE s.team_id=?
-            """;
+            WHERE s.team_id""";
+    static final String SUMS = SCOPED_SUMS + "=?";
     private final DataSource db;
     private final JdbcLlmConditionalBudgets conditional;
 
@@ -428,6 +428,25 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         return shared ? lockBudgetRows(c, team, caller, provider, admission) : BudgetLocks.EXCLUSIVE;
     }
 
+    // The existing shared team fence followed by the policy lock also serializes database-mode admissions.
+    record BatchBudget(Budget terms, boolean scoped) {}
+
+    static BatchBudget lockBatch(Connection c, String team) throws SQLException {
+        var locked = lockActiveTeamBudget(c, team, true, true);
+        if (locked == null || locked.conditional()) return null;
+        // Threshold crossings have per-receipt effects. Keep them on the existing alert path.
+        if (locked.scoped()) {
+            try (var s = statement(
+                            c,
+                            "SELECT 1 FROM clever_llm_scoped_budget WHERE team_id=? AND daily_limit IS NOT NULL AND thresholds<>'' LIMIT 1",
+                            team);
+                    var row = s.executeQuery()) {
+                if (row.next()) return null;
+            }
+        }
+        return new BatchBudget(locked.team().terms(), locked.scoped());
+    }
+
     private static boolean pgjdbc(Connection c) throws SQLException {
         return "PostgreSQL JDBC Driver".equals(c.getMetaData().getDriverName());
     }
@@ -672,6 +691,15 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
     // Fix all leading index columns before seeking within the admission window.
     private static final String TERMINAL_RANGE = UNPOSTED_TERMINAL + " AND balance_phase=2"
             + " ORDER BY team_id,currency,balance_phase,team_posted,admitted_ms";
+
+    // A valid team balance must also have a matching posted subtotal for database-mode admission.
+    // Rebuild both under the same policy lock, including any pending database reservations.
+    static Totals rebuildTeamBalance(Connection c, String team, Budget budget, Window window) throws SQLException {
+        var charge = new TeamCharge(window, null);
+        var totals = charge.read(c, team, budget.currency());
+        charge.post(c, team, budget, false);
+        return totals;
+    }
 
     private static final class TeamCharge {
         private final Window window;

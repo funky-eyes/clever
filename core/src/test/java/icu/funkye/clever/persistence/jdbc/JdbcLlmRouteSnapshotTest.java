@@ -25,6 +25,202 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcLlmRouteSnapshotTest {
     @Test
+    void snapshotQueriesScaleWithBatchesAndRetainPerTokenGrants() throws Exception {
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        cfg.setUsername("sa");
+        try (var db = new HikariDataSource(cfg)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var user = identities.createUser("batch-owner", null, null, "hash", false, List.of());
+            var team = identities.createTeam("bulk", "", user.id(), List.of()).id();
+            var registry = new JdbcLlmRegistry(
+                    db,
+                    SecretCipher.fromBase64(
+                            Optional.of(java.util.Base64.getEncoder().encodeToString(new byte[32]))));
+            var ids = new java.util.LinkedHashSet<String>();
+            for (int i = 0; i < 20; i++) {
+                ids.add("model-" + i);
+                registry.createProvider(
+                        new LlmRegistry.Provider(
+                                "provider-" + i,
+                                team,
+                                "primary-" + i,
+                                "https://example.com/v1",
+                                "openai",
+                                true,
+                                true,
+                                0),
+                        "test-secret-" + i);
+                registry.createModel(
+                        new LlmRegistry.Model("model-" + i, team, "alias-" + i, "provider-" + i, "upstream", true, 0));
+            }
+            long now = Instant.now().getEpochSecond();
+            for (int i = 0; i < 9; i++) {
+                var token = new ApiTokenRecord(
+                        "key-" + i,
+                        user.id(),
+                        "caller-" + i,
+                        Set.of("llm.invoke"),
+                        Set.of(team),
+                        false,
+                        now,
+                        now + 3600,
+                        null);
+                registry.issue(token, i == 1 ? Set.of("model-0") : ids);
+            }
+            try (var c = db.getConnection();
+                    var sql = c.createStatement()) {
+                sql.executeUpdate("UPDATE clever_api_token SET suspended=TRUE WHERE jti='key-2'");
+                sql.executeUpdate("UPDATE clever_api_token SET revoked_at=1 WHERE jti='key-3'");
+                sql.executeUpdate("UPDATE clever_api_token SET expires_at=1 WHERE jti='key-4'");
+                sql.execute("SET QUERY_STATISTICS TRUE");
+                var snap = JdbcLlmRouteSnapshot.load(c, registry);
+                assertThat(snap.exact("key-0", team, "alias-11")).hasSize(1);
+                assertThat(snap.exact("key-1", team, "alias-0")).hasSize(1);
+                assertThat(snap.exact("key-1", team, "alias-11")).isEmpty();
+                assertThat(snap.policy("key-1", team, "alias-11")).isNull();
+                assertThat(snap.model("key-1", team, "model-11")).isNull();
+                for (int i = 2; i <= 4; i++)
+                    assertThat(snap.exact("key-" + i, team, "alias-0")).isEmpty();
+                try (var r = sql.executeQuery(
+                        "SELECT SUM(execution_count) FROM information_schema.query_statistics WHERE LOWER(sql_statement) LIKE 'select%'")) {
+                    r.next();
+                    assertThat(r.getLong(1))
+                            .as("bounded snapshot SELECTs for shared grants")
+                            .isBetween(1L, 18L);
+                }
+                assertThat(snap.exact("key-0", team, "alias-0").getFirst())
+                        .isSameAs(snap.exact("key-1", team, "alias-0").getFirst());
+                try (var q = sql.executeQuery(
+                        "SELECT sql_statement FROM information_schema.query_statistics WHERE LOWER(sql_statement) LIKE 'select%clever_llm_token_model %'")) {
+                    assertThat(q.next()).isTrue();
+                    assertThat(q.getString(1).toLowerCase(java.util.Locale.ROOT))
+                            .as("model data read once per model, never joined into each grant")
+                            .doesNotContain("join clever_llm_model ");
+                }
+                var protectedRoute = snap.exact("key-0", team, "alias-11").getFirst();
+                assertThatThrownBy(() -> snap.budgetModel("key-1", protectedRoute, null, user.id()))
+                        .isInstanceOf(LlmRegistry.Conflict.class);
+                assertThat(snap.policyForRoute(protectedRoute)).isSameAs(snap.policy("key-0", team, "alias-11"));
+                assertThatThrownBy(() -> snap.policyForRoute(new LlmRegistry.Route(
+                                "wrong-team",
+                                "alias-11",
+                                "model-11",
+                                1,
+                                "provider-11",
+                                1,
+                                "https://example.com/v1",
+                                0,
+                                "openai")))
+                        .isInstanceOf(LlmRegistry.Conflict.class);
+                assertThatThrownBy(() -> snap.policyForRoute(new LlmRegistry.Route(
+                                team,
+                                "wrong-alias",
+                                "model-11",
+                                1,
+                                "provider-11",
+                                1,
+                                "https://example.com/v1",
+                                0,
+                                "openai")))
+                        .isInstanceOf(LlmRegistry.Conflict.class);
+                assertThat(snap.discover("key-1", team)).hasSize(1);
+                assertThat(snap.discover("key-1", "wrong-team")).isEmpty();
+                sql.executeUpdate("DELETE FROM clever_llm_token_model WHERE token_id='key-0' AND model_id='model-0'");
+                var next = JdbcLlmRouteSnapshot.load(c, registry);
+                assertThat(next.sameData(snap)).isFalse();
+                assertThat(next.exact("key-0", team, "alias-0")).isEmpty();
+                assertThat(next.exact("key-1", team, "alias-0")).hasSize(1);
+                sql.executeUpdate("UPDATE clever_llm_model SET chat_guardrails='invalid' WHERE id='model-11'");
+                assertThatThrownBy(() -> JdbcLlmRouteSnapshot.load(c, registry))
+                        .isInstanceOf(java.sql.SQLException.class)
+                        .hasMessage("Invalid stored Chat policy");
+                assertThat(next.exact("key-0", team, "alias-11")).hasSize(1);
+                assertThat(snap.exact("key-0", team, "alias-0")).hasSize(1);
+            }
+        }
+    }
+
+    @Test
+    void registrationIndexRequiresExactIdentifiersWhenDatabaseIgnoresCase() throws Exception {
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;IGNORECASE=TRUE");
+        cfg.setUsername("sa");
+        try (var db = new HikariDataSource(cfg)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("exact-grant", null, null, "hash", false, List.of());
+            String team = "exact-team";
+            try (var conn = db.getConnection();
+                    var st = conn.createStatement()) {
+                st.executeUpdate(
+                        "INSERT INTO clever_team(id,name,created_at,updated_at,version) VALUES('exact-team','exact-team',1,1,1)");
+                st.executeUpdate("INSERT INTO clever_team_member(team_id,user_id,created_at) VALUES('exact-team','"
+                        + owner.id() + "',1)");
+            }
+            var registry = new JdbcLlmRegistry(
+                    db,
+                    SecretCipher.fromBase64(
+                            Optional.of(java.util.Base64.getEncoder().encodeToString(new byte[32]))));
+            registry.createProvider(
+                    new LlmRegistry.Provider("p", team, "primary", "https://example.com/v1", "openai", true, true, 0),
+                    "test-secret");
+            registry.createModel(new LlmRegistry.Model("model", team, "alias", "p", "upstream", true, 0));
+            long now = Instant.now().getEpochSecond();
+            registry.issue(
+                    new ApiTokenRecord(
+                            "caller",
+                            owner.id(),
+                            "name",
+                            Set.of("llm.invoke"),
+                            Set.of(team),
+                            false,
+                            now,
+                            now + 3600,
+                            null),
+                    Set.of("model"));
+            try (var c = db.getConnection();
+                    var sql = c.createStatement()) {
+                var first = JdbcLlmRouteSnapshot.load(c, registry);
+                assertThat(first.discover("caller", team)).hasSize(1);
+                String upper = team.toUpperCase(java.util.Locale.ROOT);
+                // Insert the actual spellings. In-place case-only updates can leave an H2 index
+                // returning its original spelling for a covering read.
+                sql.executeUpdate("DELETE FROM clever_llm_token_model");
+                sql.executeUpdate(
+                        "INSERT INTO clever_llm_model(id,team_id,name,provider_id,provider_model,enabled,version) VALUES('other','EXACT-TEAM','alt','p','upstream',TRUE,0)");
+                try (var insert = c.prepareStatement(
+                        "INSERT INTO clever_llm_token_model(token_id,model_id,team_id) VALUES(?,?,?)")) {
+                    for (var grant : List.of(
+                            List.of("CALLER", "model", team),
+                            List.of("caller", "MODEL", team),
+                            List.of("caller", "model", upper),
+                            List.of("caller", "other", upper))) {
+                        insert.setString(1, grant.get(0));
+                        insert.setString(2, grant.get(1));
+                        insert.setString(3, grant.get(2));
+                        assertThat(insert.executeUpdate()).isOne();
+                        try (var r = sql.executeQuery("SELECT token_id,model_id,team_id FROM clever_llm_token_model")) {
+                            assertThat(r.next()).isTrue();
+                            assertThat(List.of(r.getString(1), r.getString(2), r.getString(3)))
+                                    .isEqualTo(grant);
+                        }
+                        var changed = JdbcLlmRouteSnapshot.load(c, registry);
+                        assertThat(changed.discover("caller", team)).isEmpty();
+                        assertThat(changed.discover("CALLER", team)).isEmpty();
+                        assertThat(changed.discover("caller", upper)).isEmpty();
+                        sql.executeUpdate("DELETE FROM clever_llm_token_model");
+                    }
+                }
+                assertThat(first.discover("caller", team)).hasSize(1);
+            }
+        }
+    }
+
+    @Test
     void readsGrantedRoutesInOneTransactionAndKeepsAnImmutableGeneration() throws Exception {
         var config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");

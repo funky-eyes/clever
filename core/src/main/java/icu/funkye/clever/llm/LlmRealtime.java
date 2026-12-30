@@ -39,6 +39,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static icu.funkye.clever.llm.LlmChatGuardrails.Direction.INPUT;
 import static icu.funkye.clever.llm.LlmChatGuardrails.Direction.OUTPUT;
@@ -50,6 +51,8 @@ import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOu
 
 /** Authenticated, single-target OpenAI Realtime sessions. Application callbacks never block a socket event loop. */
 public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
+    private final ReentrantLock sessionsLock = new ReentrantLock();
+
     private static final Duration SESSION_LIMIT = Duration.ofHours(1);
     private static final Duration IDLE_LIMIT = Duration.ofMinutes(5);
     private static final Duration GRANT_AGE = Duration.ofSeconds(5);
@@ -179,10 +182,13 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
     @Override
     public OpenResult open(GatewayRequest request, Peer client) {
         if (LlmFunAsrWire.PATH.equals(request.path())) return funAsr.open(request, client);
-        synchronized (sessions) {
+        sessionsLock.lock();
+        try {
             if (stopping) return reject(503, "realtime_unavailable", "Realtime gateway unavailable", 0);
             if (!slots.tryAcquire()) return reject(429, "realtime_capacity", "Realtime session capacity exhausted", 1);
             admitting++;
+        } finally {
+            sessionsLock.unlock();
         }
         var admission = new Admission();
         long deadline = System.nanoTime() + connectTimeout.toNanos();
@@ -237,9 +243,12 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
             return reject(502, "upstream_error", "Realtime upstream upgrade failed", 0);
         } finally {
             if (!admission.transferred) slots.release();
-            synchronized (sessions) {
+            sessionsLock.lock();
+            try {
                 admitting--;
                 stopWorkersIfIdle();
+            } finally {
+                sessionsLock.unlock();
             }
         }
     }
@@ -280,11 +289,14 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
                 caller, route, model, base, StableKeyHash.sha256(secret), client, attempt, request.requestAborted());
         boolean registered = false;
         try {
-            synchronized (sessions) {
+            sessionsLock.lock();
+            try {
                 if (stopping) throw new InterruptedException();
                 admission.transferred = true;
                 sessions.add(session);
                 registered = true;
+            } finally {
+                sessionsLock.unlock();
             }
             long authBudget = deadline - System.nanoTime();
             if (authBudget <= 0) throw new HttpTimeoutException("Realtime upgrade timed out");
@@ -343,16 +355,22 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
     @Override
     public void close() {
         List<RealtimeSession> active;
-        synchronized (sessions) {
+        sessionsLock.lock();
+        try {
             if (stopping) return;
             stopping = true;
             active = List.copyOf(sessions);
+        } finally {
+            sessionsLock.unlock();
         }
         for (var session : active) session.end(1001, "Gateway shutdown", SHUTDOWN);
         funAsr.close();
         var closed = eventLoops.shutdownGracefully(0, 2, TimeUnit.SECONDS);
-        synchronized (sessions) {
+        sessionsLock.lock();
+        try {
             stopWorkersIfIdle();
+        } finally {
+            sessionsLock.unlock();
         }
         long deadline = System.nanoTime() + SHUTDOWN_LIMIT.toNanos();
         try {
@@ -373,6 +391,8 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
     }
 
     private final class RealtimeSession implements Session, LlmRealtimeSocket.Listener {
+        private final ReentrantLock lock = new ReentrantLock();
+
         private final LlmCallerAccess.Caller caller;
         private final LlmRegistry.Route route;
         private final LlmRegistry.Model model;
@@ -575,14 +595,19 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
                     || !secretHash.equals(StableKeyHash.sha256(secret))) throw new LlmCallerAccess.Denied();
         }
 
-        private synchronized void recheck(boolean force) throws Exception {
-            long now = System.nanoTime();
-            if (ended() || !force && now - lastGrantCheck < grantAge.toNanos()) return;
-            callers.dispatch(caller, route, (credential, current, wire, endpoint, secret) -> {
-                verifyBinding(current, wire, endpoint, secret);
-                return null;
-            });
-            lastGrantCheck = now;
+        private void recheck(boolean force) throws Exception {
+            lock.lock();
+            try {
+                long now = System.nanoTime();
+                if (ended() || !force && now - lastGrantCheck < grantAge.toNanos()) return;
+                callers.dispatch(caller, route, (credential, current, wire, endpoint, secret) -> {
+                    verifyBinding(current, wire, endpoint, secret);
+                    return null;
+                });
+                lastGrantCheck = now;
+            } finally {
+                lock.unlock();
+            }
         }
 
         private void checkDeadline() {
@@ -651,9 +676,12 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
                     attempt.finish(outcome, usage.counts(), null);
                 } finally {
                     slots.release();
-                    synchronized (sessions) {
+                    sessionsLock.lock();
+                    try {
                         sessions.remove(this);
                         stopWorkersIfIdle();
+                    } finally {
+                        sessionsLock.unlock();
                     }
                 }
             });

@@ -10,9 +10,12 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Replica-local spend holds; durable settlement remains asynchronous. */
 final class LlmLocalBudgetAdmission {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private static final int MAX_ACTIVE = 8192;
     private static final int MAX_COUNTERS = 65_536;
 
@@ -89,23 +92,28 @@ final class LlmLocalBudgetAdmission {
 
     // Ordering is advisory only. Read the published totals and any more recent local holds.
     // Never create a counter, change a baseline or acquire a reservation while ranking candidates.
-    synchronized boolean excluded(
+    boolean excluded(
             JdbcLlmBudgetSnapshot snapshot,
             String caller,
             LlmRegistry.Model model,
             LlmSpendStore.Pricing pricing,
             long now) {
-        var price = pricing == null ? null : pricing.price();
-        for (var entry : entries(snapshot, caller, model)) {
-            if (entry.limit().signum() == 0) return entry.targetOnly();
-            if (price == null || price.currency() != entry.currency()) return false;
-            var window = entry.period().window(now, entry.timezone());
-            var current = states.get(entry.key());
-            if (current == null || current.start != window.startsAtMs() || current.currency != entry.currency())
-                current = new State(window.startsAtMs(), window.resetsAtMs(), entry.currency());
-            if (overLimit(entry, current.charged(entry, true), price)) return entry.targetOnly();
+        lock.lock();
+        try {
+            var price = pricing == null ? null : pricing.price();
+            for (var entry : entries(snapshot, caller, model)) {
+                if (entry.limit().signum() == 0) return entry.targetOnly();
+                if (price == null || price.currency() != entry.currency()) return false;
+                var window = entry.period().window(now, entry.timezone());
+                var current = states.get(entry.key());
+                if (current == null || current.start != window.startsAtMs() || current.currency != entry.currency())
+                    current = new State(window.startsAtMs(), window.resetsAtMs(), entry.currency());
+                if (overLimit(entry, current.charged(entry, true), price)) return entry.targetOnly();
+            }
+            return false;
+        } finally {
+            lock.unlock();
         }
-        return false;
     }
 
     private static boolean overLimit(Entry entry, BigDecimal charged, LlmSpendStore.Price price) {
@@ -115,7 +123,7 @@ final class LlmLocalBudgetAdmission {
                 || charged.add(price.hold()).compareTo(entry.limit()) > 0;
     }
 
-    synchronized boolean begin(
+    boolean begin(
             JdbcLlmBudgetSnapshot snapshot,
             LlmUsageStore.Key request,
             String caller,
@@ -124,35 +132,41 @@ final class LlmLocalBudgetAdmission {
             LlmRoutingSignal.Kind kind,
             long now,
             long leaseMillis) {
-        if (active.containsKey(request) || waiting.containsKey(request)) return false;
-        var entries = entries(snapshot, caller, model);
-        if (entries.isEmpty()) return true;
-        // A routing lease does not end an ongoing stream. Only reclaim abandoned entries under
-        // capacity pressure, retaining their uncertain cost without scanning every live request.
-        if (active.size() >= MAX_ACTIVE) {
-            active.values().removeIf(item -> {
-                if (item.expires() > now) return false;
-                settle(item, null, item.price().hold());
-                return true;
-            });
-            if (active.size() >= MAX_ACTIVE) throw new LlmBillingHealth.Unverified();
+        lock.lock();
+        try {
+            if (active.containsKey(request) || waiting.containsKey(request)) return false;
+            var entries = entries(snapshot, caller, model);
+            if (entries.isEmpty()) return true;
+            // A routing lease does not end an ongoing stream. Only reclaim abandoned entries under
+            // capacity pressure, retaining their uncertain cost without scanning every live request.
+            if (active.size() >= MAX_ACTIVE) {
+                active.values().removeIf(item -> {
+                    if (item.expires() > now) return false;
+                    settle(item, null, item.price().hold());
+                    return true;
+                });
+                if (active.size() >= MAX_ACTIVE) throw new LlmBillingHealth.Unverified();
+            }
+            var price = pricing == null ? null : pricing.price();
+            if (kind == LlmRoutingSignal.Kind.FUN_ASR && price != null && price.audioPerSecond() == null) price = null;
+            var selected = new ArrayList<Key>();
+            for (var entry : entries) {
+                var window = entry.period().window(now, entry.timezone());
+                if (entry.limit().signum() == 0) throw exceeded(entry, window, now);
+                if (price == null || price.currency() != entry.currency()) throw priceRequired(entry);
+                if (overLimit(entry, state(entry, window).charged(entry, false), price))
+                    throw exceeded(entry, window, now);
+                selected.add(entry.key());
+            }
+            health.requireVerified();
+            long expires = Math.addExact(now, leaseMillis);
+            for (var key : selected)
+                states.get(key).reserved = states.get(key).reserved.add(price.hold());
+            active.put(request, new Reservation(List.copyOf(selected), now, expires, price, kind));
+            return true;
+        } finally {
+            lock.unlock();
         }
-        var price = pricing == null ? null : pricing.price();
-        if (kind == LlmRoutingSignal.Kind.FUN_ASR && price != null && price.audioPerSecond() == null) price = null;
-        var selected = new ArrayList<Key>();
-        for (var entry : entries) {
-            var window = entry.period().window(now, entry.timezone());
-            if (entry.limit().signum() == 0) throw exceeded(entry, window, now);
-            if (price == null || price.currency() != entry.currency()) throw priceRequired(entry);
-            if (overLimit(entry, state(entry, window).charged(entry, false), price)) throw exceeded(entry, window, now);
-            selected.add(entry.key());
-        }
-        health.requireVerified();
-        long expires = Math.addExact(now, leaseMillis);
-        for (var key : selected)
-            states.get(key).reserved = states.get(key).reserved.add(price.hold());
-        active.put(request, new Reservation(List.copyOf(selected), now, expires, price, kind));
-        return true;
     }
 
     void finish(LlmUsageStore.Key request, LlmUsageStore.Counts counts, Long audioMillis, boolean refundable) {
@@ -168,55 +182,67 @@ final class LlmLocalBudgetAdmission {
         finish(request, counts, audioMillis, refundable, queued, LlmStreamOutcome.SUCCESS);
     }
 
-    synchronized void finish(
+    void finish(
             LlmUsageStore.Key request,
             LlmUsageStore.Counts counts,
             Long audioMillis,
             boolean refundable,
             boolean queued,
             LlmStreamOutcome outcome) {
-        var reservation = active.remove(request);
-        if (reservation == null) return;
-        var price = reservation.price();
-        BigDecimal actual =
-                switch (reservation.kind()) {
-                    case FUN_ASR -> price.estimateAudio(audioMillis);
-                    case TRANSCRIPTION, TRANSLATION ->
-                        LlmUsageStore.chargeableUpload(outcome, audioMillis) ? price.estimateAudio(audioMillis) : null;
-                    case IMAGE_GENERATION, IMAGE_EDITING -> null;
-                    default ->
-                        counts == null
-                                        || counts.estimated()
-                                        || counts.input() < 0
-                                        || counts.output() < 0
-                                        || counts.cached() != null
-                                                && (counts.cached() < 0 || counts.cached() > counts.input())
-                                ? null
-                                : price.estimate(counts);
-                };
-        if (actual == null && refundable) actual = BigDecimal.ZERO;
-        var hold = price.hold();
-        if (queued && (actual == null || actual.signum() > 0)) {
-            var pending = new Waiting(reservation, actual);
-            waiting.put(request, pending);
-            // Missing usage keeps its original hold. Known usage replaces the hold immediately.
-            var delta = pending.amount().subtract(hold);
-            if (delta.signum() != 0) {
-                for (var key : reservation.keys()) {
-                    var state = states.get(key);
-                    if (state != null && state.contains(reservation)) state.reserved = state.reserved.add(delta);
+        lock.lock();
+        try {
+            var reservation = active.remove(request);
+            if (reservation == null) return;
+            var price = reservation.price();
+            BigDecimal actual =
+                    switch (reservation.kind()) {
+                        case FUN_ASR -> price.estimateAudio(audioMillis);
+                        case TRANSCRIPTION, TRANSLATION ->
+                            LlmUsageStore.chargeableUpload(outcome, audioMillis)
+                                    ? price.estimateAudio(audioMillis)
+                                    : null;
+                        case IMAGE_GENERATION, IMAGE_EDITING -> null;
+                        default ->
+                            counts == null
+                                            || counts.estimated()
+                                            || counts.input() < 0
+                                            || counts.output() < 0
+                                            || counts.cached() != null
+                                                    && (counts.cached() < 0 || counts.cached() > counts.input())
+                                    ? null
+                                    : price.estimate(counts);
+                    };
+            if (actual == null && refundable) actual = BigDecimal.ZERO;
+            var hold = price.hold();
+            if (queued && (actual == null || actual.signum() > 0)) {
+                var pending = new Waiting(reservation, actual);
+                waiting.put(request, pending);
+                // Missing usage keeps its original hold. Known usage replaces the hold immediately.
+                var delta = pending.amount().subtract(hold);
+                if (delta.signum() != 0) {
+                    for (var key : reservation.keys()) {
+                        var state = states.get(key);
+                        if (state != null && state.contains(reservation)) state.reserved = state.reserved.add(delta);
+                    }
                 }
+            } else {
+                settle(reservation, actual, hold);
             }
-        } else {
-            settle(reservation, actual, hold);
+        } finally {
+            lock.unlock();
         }
     }
 
     // From the first JDBC attempt onward a transaction may already have committed, even if
     // its acknowledgement was lost. Keep the local estimate, but stop adding it to peer reads.
-    synchronized void writing(LlmUsageStore.Key key) {
-        var pending = waiting.remove(key);
-        if (pending != null) settle(pending.reservation(), pending.actual(), pending.amount());
+    void writing(LlmUsageStore.Key key) {
+        lock.lock();
+        try {
+            var pending = waiting.remove(key);
+            if (pending != null) settle(pending.reservation(), pending.actual(), pending.amount());
+        } finally {
+            lock.unlock();
+        }
     }
 
     private void settle(Reservation reservation, BigDecimal actual, BigDecimal hold) {
@@ -229,8 +255,13 @@ final class LlmLocalBudgetAdmission {
         }
     }
 
-    synchronized void cancel(LlmUsageStore.Key request) {
-        finish(request, null, null, true);
+    void cancel(LlmUsageStore.Key request) {
+        lock.lock();
+        try {
+            finish(request, null, null, true);
+        } finally {
+            lock.unlock();
+        }
     }
 
     private State state(Entry entry, LlmSpendStore.Window window) {

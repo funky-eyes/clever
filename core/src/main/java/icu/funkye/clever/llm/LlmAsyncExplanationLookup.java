@@ -14,9 +14,12 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Nonblocking, bounded owner-scoped explanation reads with background JDBC lookup. */
 final class LlmAsyncExplanationLookup implements AutoCloseable {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private static final int CAPACITY = 8192; // Same bound as in-flight accounting attempts.
     private static final long RETENTION_NANOS = Duration.ofHours(24).toNanos();
     private static final long RETRY_NANOS = Duration.ofSeconds(1).toNanos();
@@ -52,56 +55,75 @@ final class LlmAsyncExplanationLookup implements AutoCloseable {
         this.durable = durable;
     }
 
-    synchronized void remember(String id, LlmUsageStore.ExplanationOwner owner, LlmUsageStore.RouteExplanation value) {
-        if (closed || owner.identityKey() == null) return;
-        long now = System.nanoTime();
-        var key = new Key(owner.scope(), id, owner.identityKey());
-        put(key, new Entry(new View(value, List.of()), now + RETENTION_NANOS, now, true));
-        owners.put(new RequestKey(owner.scope(), id), new Ownership(key, owner));
-    }
-
-    synchronized void finish(
-            LlmUsageStore.ExplanationOwner owner, String id, LlmUsageStore.GuardedStreamOutcome outcome) {
-        var ownership = owners.get(new RequestKey(owner.scope(), id));
-        if (ownership == null || !ownership.owner().equals(owner)) return;
-        var key = ownership.key();
-        var entry = key == null ? null : entries.get(key);
-        if (entry == null || entry.view() == null) return;
-        var value = entry.view().explanation();
-        if (!LlmUsageStore.GUARDED_STREAM_PENDING.equals(value.reason())) return;
-        var updated = new LlmUsageStore.RouteExplanation(
-                value.alias(),
-                value.strategy(),
-                value.status(),
-                outcome.reason(),
-                value.skips(),
-                value.attemptFailures());
-        put(key, new Entry(new View(updated, entry.view().attempts()), entry.expiresAt(), System.nanoTime(), true));
-    }
-
-    synchronized LlmUsageStore.ExplanationOwner owner(String scope, String id) {
-        var ownership = owners.get(new RequestKey(scope, id));
-        return ownership == null ? null : ownership.owner();
-    }
-
-    synchronized View lookup(String scope, String id, String identity) {
-        if (closed || identity == null) return null;
-        var key = new Key(scope, id, identity);
-        long now = System.nanoTime();
-        var cached = entries.get(key);
-        if (cached != null && cached.expiresAt() - now <= 0) {
-            remove(key);
-            cached = null;
+    void remember(String id, LlmUsageStore.ExplanationOwner owner, LlmUsageStore.RouteExplanation value) {
+        lock.lock();
+        try {
+            if (closed || owner.identityKey() == null) return;
+            long now = System.nanoTime();
+            var key = new Key(owner.scope(), id, owner.identityKey());
+            put(key, new Entry(new View(value, List.of()), now + RETENTION_NANOS, now, true));
+            owners.put(new RequestKey(owner.scope(), id), new Ownership(key, owner));
+        } finally {
+            lock.unlock();
         }
-        if ((cached == null || cached.view() != null && cached.refreshAfter() - now <= 0) && pending.add(key)) {
-            var expected = cached;
-            try {
-                worker.execute(() -> load(key, expected));
-            } catch (RejectedExecutionException unavailable) {
-                pending.remove(key);
+    }
+
+    void finish(LlmUsageStore.ExplanationOwner owner, String id, LlmUsageStore.GuardedStreamOutcome outcome) {
+        lock.lock();
+        try {
+            var ownership = owners.get(new RequestKey(owner.scope(), id));
+            if (ownership == null || !ownership.owner().equals(owner)) return;
+            var key = ownership.key();
+            var entry = key == null ? null : entries.get(key);
+            if (entry == null || entry.view() == null) return;
+            var value = entry.view().explanation();
+            if (!LlmUsageStore.GUARDED_STREAM_PENDING.equals(value.reason())) return;
+            var updated = new LlmUsageStore.RouteExplanation(
+                    value.alias(),
+                    value.strategy(),
+                    value.status(),
+                    outcome.reason(),
+                    value.skips(),
+                    value.attemptFailures());
+            put(key, new Entry(new View(updated, entry.view().attempts()), entry.expiresAt(), System.nanoTime(), true));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    LlmUsageStore.ExplanationOwner owner(String scope, String id) {
+        lock.lock();
+        try {
+            var ownership = owners.get(new RequestKey(scope, id));
+            return ownership == null ? null : ownership.owner();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    View lookup(String scope, String id, String identity) {
+        lock.lock();
+        try {
+            if (closed || identity == null) return null;
+            var key = new Key(scope, id, identity);
+            long now = System.nanoTime();
+            var cached = entries.get(key);
+            if (cached != null && cached.expiresAt() - now <= 0) {
+                remove(key);
+                cached = null;
             }
+            if ((cached == null || cached.view() != null && cached.refreshAfter() - now <= 0) && pending.add(key)) {
+                var expected = cached;
+                try {
+                    worker.execute(() -> load(key, expected));
+                } catch (RejectedExecutionException unavailable) {
+                    pending.remove(key);
+                }
+            }
+            return cached == null ? null : cached.view();
+        } finally {
+            lock.unlock();
         }
-        return cached == null ? null : cached.view();
     }
 
     private void load(Key key, Entry expected) {
@@ -127,10 +149,13 @@ final class LlmAsyncExplanationLookup implements AutoCloseable {
         } catch (SQLException | RuntimeException unavailable) {
             // Failed background reads remain misses; request handling never waits for JDBC.
         }
-        synchronized (this) {
+        lock.lock();
+        try {
             pending.remove(key);
             if (!closed && loaded != null && entries.get(key) == expected && loaded.expiresAt() - System.nanoTime() > 0)
                 put(key, loaded);
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -148,12 +173,15 @@ final class LlmAsyncExplanationLookup implements AutoCloseable {
 
     @Override
     public void close() {
-        synchronized (this) {
+        lock.lock();
+        try {
             closed = true;
             worker.shutdownNow();
             entries.clear();
             owners.clear();
             pending.clear();
+        } finally {
+            lock.unlock();
         }
         try {
             worker.awaitTermination(5, TimeUnit.SECONDS);

@@ -27,9 +27,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Runtime OAuth acquisition, Authorization Code lifecycle, and RFC 8693 token exchange for Gateway upstream authentication. */
 public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Periodic, AutoCloseable {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private static final ObjectMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
     private static final int MAX_TOKEN_CHARS = 64 * 1024;
@@ -79,6 +82,8 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
     private record RejectedUserKey(UserCredentialKey credential, String revision) {}
 
     private static final class RejectedUser {
+        private final ReentrantLock lock = new ReentrantLock();
+
         final GatewayOAuthToken token;
         final java.util.concurrent.atomic.AtomicBoolean deleting = new java.util.concurrent.atomic.AtomicBoolean();
         final java.util.concurrent.atomic.AtomicBoolean loading = new java.util.concurrent.atomic.AtomicBoolean();
@@ -104,6 +109,8 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
     }
 
     private static final class SnapshotRefreshState {
+        private final ReentrantLock lock = new ReentrantLock();
+
         boolean running;
         String revision;
         long retryAt;
@@ -1491,10 +1498,13 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                 if (previous == null) state = candidate;
                 else state = previous;
             }
-            synchronized (state) {
+            state.lock.lock();
+            try {
                 if (rejectedUserTokens.get(key) != state) continue;
                 if (state.denied) throw new McpServiceException(-32001, "OAuth credential was rejected");
                 state.owners++;
+            } finally {
+                state.lock.unlock();
             }
             RejectedUser selected = state;
             guard.add(new GatewayOAuthCredentialCache.Lease() {
@@ -1511,9 +1521,12 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                 @Override
                 public void close() {
                     if (!released.compareAndSet(false, true)) return;
-                    synchronized (selected) {
+                    selected.lock.lock();
+                    try {
                         selected.owners--;
                         if (selected.owners == 0 && !selected.denied) rejectedUserTokens.remove(key, selected);
+                    } finally {
+                        selected.lock.unlock();
                     }
                 }
             });
@@ -1528,9 +1541,12 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
             throw new McpServiceException(-32001, "OAuth credential rejection cannot be recorded");
         RejectedUserKey key = rejectedUserKey(rejected.userToken());
         RejectedUser blocked = rejected.rejectedUser();
-        synchronized (blocked) {
+        blocked.lock.lock();
+        try {
             blocked.denied = true;
             if (delete) blocked.deleting.set(true);
+        } finally {
+            blocked.lock.unlock();
         }
         if (rejectedUserTokens.get(key) == blocked) scheduleRejectedUserReload(key, blocked);
     }
@@ -1580,32 +1596,40 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
 
     /** Only schedules bounded background reads; the shared maintenance thread never waits on JDBC. */
     @Override
-    public synchronized void maintain() {
-        if (closed.get()) return;
-        if (rejectedSweep == null || !rejectedSweep.hasNext())
-            rejectedSweep = rejectedRevisions.entrySet().iterator();
-        for (int i = 0; i < 256 && rejectedSweep.hasNext(); i++) {
-            var entry = rejectedSweep.next();
-            if (rejectedRevisions.get(entry.getKey()) == entry.getValue())
-                scheduleRejectedRevisionReload(entry.getKey(), entry.getValue());
-        }
-        if (rejectedUserSweep == null || !rejectedUserSweep.hasNext())
-            rejectedUserSweep = rejectedUserTokens.entrySet().iterator();
-        for (int i = 0; i < 256 && rejectedUserSweep.hasNext(); i++) {
-            var entry = rejectedUserSweep.next();
-            if (entry.getValue().denied && rejectedUserTokens.get(entry.getKey()) == entry.getValue())
-                scheduleRejectedUserReload(entry.getKey(), entry.getValue());
-        }
-        if (refreshSweep == null || !refreshSweep.hasNext())
-            refreshSweep = snapshotRefreshes.entrySet().iterator();
-        long now = System.nanoTime();
-        for (int i = 0; i < 1024 && refreshSweep.hasNext(); i++) {
-            var entry = refreshSweep.next();
-            SnapshotRefreshState state = entry.getValue();
-            synchronized (state) {
-                if (!state.running && now - state.retryAt >= 0 && snapshotRefreshes.remove(entry.getKey(), state))
-                    snapshotRefreshStateSlots.release();
+    public void maintain() {
+        lock.lock();
+        try {
+            if (closed.get()) return;
+            if (rejectedSweep == null || !rejectedSweep.hasNext())
+                rejectedSweep = rejectedRevisions.entrySet().iterator();
+            for (int i = 0; i < 256 && rejectedSweep.hasNext(); i++) {
+                var entry = rejectedSweep.next();
+                if (rejectedRevisions.get(entry.getKey()) == entry.getValue())
+                    scheduleRejectedRevisionReload(entry.getKey(), entry.getValue());
             }
+            if (rejectedUserSweep == null || !rejectedUserSweep.hasNext())
+                rejectedUserSweep = rejectedUserTokens.entrySet().iterator();
+            for (int i = 0; i < 256 && rejectedUserSweep.hasNext(); i++) {
+                var entry = rejectedUserSweep.next();
+                if (entry.getValue().denied && rejectedUserTokens.get(entry.getKey()) == entry.getValue())
+                    scheduleRejectedUserReload(entry.getKey(), entry.getValue());
+            }
+            if (refreshSweep == null || !refreshSweep.hasNext())
+                refreshSweep = snapshotRefreshes.entrySet().iterator();
+            long now = System.nanoTime();
+            for (int i = 0; i < 1024 && refreshSweep.hasNext(); i++) {
+                var entry = refreshSweep.next();
+                SnapshotRefreshState state = entry.getValue();
+                state.lock.lock();
+                try {
+                    if (!state.running && now - state.retryAt >= 0 && snapshotRefreshes.remove(entry.getKey(), state))
+                        snapshotRefreshStateSlots.release();
+                } finally {
+                    state.lock.unlock();
+                }
+            }
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -1667,7 +1691,8 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                 state = existing;
             }
         }
-        synchronized (state) {
+        state.lock.lock();
+        try {
             if (snapshotRefreshes.get(key) != state) return;
             if (state.running) {
                 if (rejected != null)
@@ -1679,19 +1704,27 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                     && System.nanoTime() - state.retryAt < 0) return;
             state.running = true;
             state.revision = initial.storageRevision();
+        } finally {
+            state.lock.unlock();
         }
         if (!snapshotRefreshSlots.tryAcquire()) {
-            synchronized (state) {
+            state.lock.lock();
+            try {
                 state.running = false;
                 state.retryAt = System.nanoTime() + Duration.ofSeconds(1).toNanos();
+            } finally {
+                state.lock.unlock();
             }
             return;
         }
         if (!rejectedRevisionSlots.tryAcquire()) {
             snapshotRefreshSlots.release();
-            synchronized (state) {
+            state.lock.lock();
+            try {
                 state.running = false;
                 state.retryAt = System.nanoTime() + Duration.ofSeconds(1).toNanos();
+            } finally {
+                state.lock.unlock();
             }
             return;
         }
@@ -1719,13 +1752,16 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                     icu.funkye.clever.logging.CaughtExceptionLogger.error("OAuth snapshot background refresh", failure);
                 } finally {
                     PendingSnapshotRefresh pending;
-                    synchronized (selectedState) {
+                    selectedState.lock.lock();
+                    try {
                         pending = selectedState.pending;
                         selectedState.pending = null;
                         selectedState.retryAt = pending == null
                                 ? System.nanoTime() + Duration.ofSeconds(1).toNanos()
                                 : 0;
                         selectedState.running = false;
+                    } finally {
+                        selectedState.lock.unlock();
                     }
                     if (!denialRetainsSlot.get()) rejectedRevisionSlots.release();
                     snapshotRefreshSlots.release();
@@ -1745,10 +1781,13 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                 }
             });
         } catch (RuntimeException | Error failure) {
-            synchronized (selectedState) {
+            selectedState.lock.lock();
+            try {
                 selectedState.running = false;
                 selectedState.retryAt =
                         System.nanoTime() + Duration.ofSeconds(1).toNanos();
+            } finally {
+                selectedState.lock.unlock();
             }
             rejectedRevisionSlots.release();
             snapshotRefreshSlots.release();

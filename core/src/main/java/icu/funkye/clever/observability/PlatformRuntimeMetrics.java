@@ -119,6 +119,7 @@ public final class PlatformRuntimeMetrics {
     private final Map<LlmStreamOutcome, LongAdder> llmOutcomes = new EnumMap<>(LlmStreamOutcome.class);
     private final LongAdder llmRequests = new LongAdder();
     private final LongAdder llmAttempts = new LongAdder();
+    private final LongAdder llmUsagePending = new LongAdder();
     private final LongAdder llmUsageFailures = new LongAdder();
     private final UsageExport datadogExport = new UsageExport();
     private final UsageExport slsExport = new UsageExport();
@@ -938,6 +939,10 @@ public final class PlatformRuntimeMetrics {
         if (ordinal == 1) llmRequests.increment();
     }
 
+    public void llmUsagePendingChange(int delta) {
+        if (enabled) llmUsagePending.add(delta);
+    }
+
     public void llmUsageWriteFailed() {
         if (enabled) llmUsageFailures.increment();
     }
@@ -992,6 +997,11 @@ public final class PlatformRuntimeMetrics {
                 "clever_llm_usage_export_delivered_total",
                 "Usage events accepted by an intake.",
                 usage -> usage.delivered);
+        scalarGauge(
+                out,
+                "clever_llm_usage_write_pending",
+                "Queued, retrying and in-flight usage and explanation writes.",
+                llmUsagePending.sum());
         scalarCounter(out, "clever_llm_requests_total", "Admitted client LLM requests.", llmRequests.sum());
         scalarCounter(out, "clever_llm_attempts_total", "Admitted provider attempts.", llmAttempts.sum());
         scalarCounter(

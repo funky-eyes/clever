@@ -91,7 +91,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String BACKUP = MODEL_SOURCE + " JOIN clever_llm_fallback f"
             + " ON f.team_id=COALESCE(s.team_id,m.team_id) AND f.model_id=COALESCE(s.id,m.id) JOIN clever_llm_provider p"
             + " ON p.team_id=f.team_id AND p.id=f.provider_id";
-    private static final String ELIGIBLE = " WHERE m.team_id=? AND " + MODEL_ENABLED + " AND p.enabled=TRUE"
+    private static final String ELIGIBLE_TARGET = MODEL_ENABLED + " AND p.enabled=TRUE"
             + " AND p.secret_enc IS NOT NULL AND ("
             + " (p.adapter='openai' AND COALESCE(s.capability,m.capability) NOT IN ('video','fun_asr')) OR"
             + " (p.adapter='anthropic' AND COALESCE(s.capability,m.capability) IN ('chat','responses_bridge','responses_auto')) OR"
@@ -107,6 +107,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + " (p.adapter IN ('google','typesafe') AND COALESCE(s.capability,m.capability)='semantic_classifier') OR"
             + " (p.adapter IN ('typesafe','openrouter','azure-openai') AND COALESCE(s.capability,m.capability)='decisions') OR"
             + " (p.adapter IN ('cohere','jina') AND COALESCE(s.capability,m.capability)='rerank'))";
+    private static final String ELIGIBLE = " WHERE m.team_id=? AND " + ELIGIBLE_TARGET;
     private static final String BY_ALIAS = ELIGIBLE + " AND m.name=?";
     private static final String GRANTED =
             """
@@ -146,19 +147,21 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             ",CASE WHEN s.id IS NULL THEN m.primary_allowed_cidrs ELSE s.primary_allowed_cidrs END";
     private static final String BACKUP_TARGET_NETWORKS = ",f.allowed_cidrs";
     private static final String PRIMARY_DEPLOYMENT = ",COALESCE(s.provider_model,m.provider_model)";
-    private static final String ROUTE_PRIMARY = ROUTE_COLUMNS + "0 AS priority," + ROUTING_STRATEGY + ","
+    private static final String PRIMARY_COLUMNS = ROUTE_COLUMNS + "0 AS priority," + ROUTING_STRATEGY + ","
             + PRIMARY_WEIGHT + "," + RETRY_POLICY
             + HEALTH_COLUMNS + PRIMARY_DEPLOYMENT + ROUTE_CAPABILITY + "," + PRIMARY_PRIORITY_TIER
             + " AS priority_tier" + ROUTE_TAGS + ATTEMPT_TIMEOUTS + MODEL_NETWORKS + PRIMARY_TARGET_NETWORKS
             + RESPONSES_SURFACES + EFFORT_MAPPINGS + ",b.unhealthy_until,b.checked_at,b.status_code"
-            + INSTRUCTION_POLICIES + ROUTING_OPTIONS + ",b.due_at,b.lease_until"
-            + PRIMARY + ROUTE_HEALTH + BACKGROUND_HEALTH + BY_ALIAS;
-    private static final String ROUTE_BACKUP = ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY
+            + INSTRUCTION_POLICIES + ROUTING_OPTIONS + ",b.due_at,b.lease_until";
+    private static final String PRIMARY_TABLES = PRIMARY + ROUTE_HEALTH + BACKGROUND_HEALTH;
+    private static final String ROUTE_PRIMARY = PRIMARY_COLUMNS + PRIMARY_TABLES + BY_ALIAS;
+    private static final String BACKUP_COLUMNS = ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY
             + ",f.target_weight," + RETRY_POLICY
             + HEALTH_COLUMNS + ",f.provider_model" + ROUTE_CAPABILITY + ",f.priority_tier" + ROUTE_TAGS
             + ATTEMPT_TIMEOUTS + MODEL_NETWORKS + BACKUP_TARGET_NETWORKS + RESPONSES_SURFACES + EFFORT_MAPPINGS
-            + ",NULL,NULL,NULL" + INSTRUCTION_POLICIES + ROUTING_OPTIONS + ",NULL,NULL" + BACKUP
-            + ROUTE_HEALTH + BY_ALIAS;
+            + ",NULL,NULL,NULL" + INSTRUCTION_POLICIES + ROUTING_OPTIONS + ",NULL,NULL";
+    private static final String BACKUP_TABLES = BACKUP + ROUTE_HEALTH;
+    private static final String ROUTE_BACKUP = BACKUP_COLUMNS + BACKUP_TABLES + BY_ALIAS;
     private static final String ROUTE_ORDER = " ORDER BY priority_tier DESC,priority";
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + ROUTE_ORDER;
     private static final String GRANTED_ROUTES =
@@ -382,61 +385,65 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         }
     }
 
-    ChatPolicy chatPolicy(Connection connection, String team, String modelId) throws SQLException {
-        var policies = query(
-                connection,
-                """
+    private static final String POLICY_COLUMNS =
+            """
                 SELECT team_id,id,chat_policy_version,chat_guardrails,chat_cache_ttl_seconds,
                        chat_external_guardrails,chat_inspector_secret_enc,chat_semantic_cache,
                        chat_semantic_routing,chat_ensemble,chat_headroom,chat_headroom_secret_enc,chat_cache_backend,
                        chat_cache_scope
-                FROM clever_llm_model WHERE team_id=? AND id=?
-                """,
+                FROM clever_llm_model
+                """;
+
+    ChatPolicy chatPolicy(Connection connection, String team, String modelId) throws SQLException {
+        var policies = query(
+                connection,
+                POLICY_COLUMNS + " WHERE team_id=? AND id=?",
                 row -> {
                     if (!team.equals(row.getString(1)) || !modelId.equals(row.getString(2))) throw new Conflict();
-                    try {
-                        String guardrails = row.getString(4);
-                        String externalJson = row.getString(6);
-                        var external = externalJson == null
-                                ? null
-                                : LlmExternalChatInspector.Config.parse(CHAT_GUARDRAILS.readValue(externalJson));
-                        String sealed = row.getString(7);
-                        String credential = sealed == null
-                                ? null
-                                : cipher.open(inspectorContext(team, modelId, external), sealed)
-                                        .orElseThrow(
-                                                () -> new SQLException("Invalid stored external guardrail credential"));
-                        String semanticJson = row.getString(8);
-                        String routingJson = row.getString(9);
-                        String ensembleJson = row.getString(10);
-                        return new ChatPolicy(
-                                row.getLong(3),
-                                guardrails == null
-                                        ? null
-                                        : LlmChatGuardrails.Policy.parse(CHAT_GUARDRAILS.readValue(guardrails)),
-                                row.getInt(5),
-                                external,
-                                credential,
-                                semanticJson == null
-                                        ? null
-                                        : LlmSemanticChatCache.Settings.parse(CHAT_GUARDRAILS.readValue(semanticJson)),
-                                routingJson == null
-                                        ? null
-                                        : LlmSemanticRouting.Settings.parse(CHAT_GUARDRAILS.readValue(routingJson)),
-                                ensembleJson == null
-                                        ? null
-                                        : LlmChatEnsemble.Settings.parse(CHAT_GUARDRAILS.readValue(ensembleJson)),
-                                readHeadroom(team, modelId, row.getString(11), row.getString(12)),
-                                CacheBackend.fromWireName(row.getString(13)),
-                                CacheScope.fromWireName(row.getString(14)));
-                    } catch (RuntimeException invalid) {
-                        throw new SQLException("Invalid stored Chat policy");
-                    }
+                    return readChatPolicy(row, team, modelId);
                 },
                 team,
                 modelId);
         if (policies.isEmpty()) throw new Conflict();
         return policies.getFirst();
+    }
+
+    private ChatPolicy readChatPolicy(ResultSet row, String team, String modelId) throws SQLException {
+        try {
+            String guardrails = row.getString(4);
+            String externalJson = row.getString(6);
+            var external = externalJson == null
+                    ? null
+                    : LlmExternalChatInspector.Config.parse(CHAT_GUARDRAILS.readValue(externalJson));
+            String sealed = row.getString(7);
+            String credential = sealed == null
+                    ? null
+                    : cipher.open(inspectorContext(team, modelId, external), sealed)
+                            .orElseThrow(() -> new SQLException("Invalid stored external guardrail credential"));
+            String semanticJson = row.getString(8);
+            String routingJson = row.getString(9);
+            String ensembleJson = row.getString(10);
+            return new ChatPolicy(
+                    row.getLong(3),
+                    guardrails == null ? null : LlmChatGuardrails.Policy.parse(CHAT_GUARDRAILS.readValue(guardrails)),
+                    row.getInt(5),
+                    external,
+                    credential,
+                    semanticJson == null
+                            ? null
+                            : LlmSemanticChatCache.Settings.parse(CHAT_GUARDRAILS.readValue(semanticJson)),
+                    routingJson == null
+                            ? null
+                            : LlmSemanticRouting.Settings.parse(CHAT_GUARDRAILS.readValue(routingJson)),
+                    ensembleJson == null
+                            ? null
+                            : LlmChatEnsemble.Settings.parse(CHAT_GUARDRAILS.readValue(ensembleJson)),
+                    readHeadroom(team, modelId, row.getString(11), row.getString(12)),
+                    CacheBackend.fromWireName(row.getString(13)),
+                    CacheScope.fromWireName(row.getString(14)));
+        } catch (RuntimeException invalid) {
+            throw new SQLException("Invalid stored Chat policy");
+        }
     }
 
     @Override
@@ -922,48 +929,128 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 var result = new java.util.ArrayList<Route>(1 + MAX_FALLBACKS);
                 while (rows.next()) {
                     if (team.equals(rows.getString(6)) && registration.equals(rows.getString(7))) {
-                        String deployment = rows.getString(18);
-                        var capability = Capability.fromWireName(rows.getString(19));
-                        String adapter = rows.getString(8);
-                        if (capture != null) {
-                            if (rows.getInt(9) != 0 || capability == Capability.PASSTHROUGH) continue;
-                            deployment = LlmWildcardAlias.upstream(deployment, capture);
-                            if (deployment == null
-                                    || deployment.isBlank()
-                                    || !LlmRegistry.supportsModel(adapter, capability, deployment)) continue;
-                        }
-                        var storedOptions = rows.getString(32);
-                        result.add(new Route(
-                                team,
-                                alias,
-                                rows.getString(1),
-                                rows.getLong(2),
-                                rows.getString(3),
-                                rows.getLong(4),
-                                rows.getString(5),
-                                rows.getInt(9),
-                                adapter,
-                                RoutingStrategy.fromWireName(rows.getString(10)),
-                                rows.getInt(11),
-                                retryPolicy(rows.getString(12)),
-                                readHealth(rows, storedOptions, direct),
-                                deployment,
-                                capability,
-                                rows.getInt(20),
-                                routingTags(rows.getString(21)),
-                                registration,
-                                attemptTimeouts(rows.getString(22)).select(rows.getInt(9), rows.getString(3)),
-                                LlmModelNetworks.fromStorage(
-                                        rows.getString(23), rows.getString(24), rows.getString(25)),
-                                responsesSurfaces(rows.getString(26)).select(rows.getInt(9), rows.getString(3)),
-                                effortMappings(rows.getString(27)).select(rows.getInt(9), rows.getString(3)),
-                                instructionPolicies(rows.getString(31)).select(rows.getInt(9), rows.getString(3)),
-                                routingOptions(storedOptions)));
+                        Route route = readRoute(rows, team, alias, registration, capture, direct);
+                        if (route != null) result.add(route);
                     }
                 }
                 return result;
             }
         }
+    }
+
+    private static Route readRoute(
+            ResultSet rows, String team, String alias, String registration, String capture, boolean direct)
+            throws SQLException {
+        String deployment = rows.getString(18);
+        var capability = Capability.fromWireName(rows.getString(19));
+        String adapter = rows.getString(8);
+        if (capture != null) {
+            if (rows.getInt(9) != 0 || capability == Capability.PASSTHROUGH) return null;
+            deployment = LlmWildcardAlias.upstream(deployment, capture);
+            if (deployment == null
+                    || deployment.isBlank()
+                    || !LlmRegistry.supportsModel(adapter, capability, deployment)) return null;
+        }
+        var storedOptions = rows.getString(32);
+        return new Route(
+                team,
+                alias,
+                rows.getString(1),
+                rows.getLong(2),
+                rows.getString(3),
+                rows.getLong(4),
+                rows.getString(5),
+                rows.getInt(9),
+                adapter,
+                RoutingStrategy.fromWireName(rows.getString(10)),
+                rows.getInt(11),
+                retryPolicy(rows.getString(12)),
+                readHealth(rows, storedOptions, direct),
+                deployment,
+                capability,
+                rows.getInt(20),
+                routingTags(rows.getString(21)),
+                registration,
+                attemptTimeouts(rows.getString(22)).select(rows.getInt(9), rows.getString(3)),
+                LlmModelNetworks.fromStorage(rows.getString(23), rows.getString(24), rows.getString(25)),
+                responsesSurfaces(rows.getString(26)).select(rows.getInt(9), rows.getString(3)),
+                effortMappings(rows.getString(27)).select(rows.getInt(9), rows.getString(3)),
+                instructionPolicies(rows.getString(31)).select(rows.getInt(9), rows.getString(3)),
+                routingOptions(storedOptions));
+    }
+
+    // The first 34 columns are exactly the single-route projection. Read credentials from the same
+    // eligible row, so a fallback can never borrow a primary credential or a different model version.
+    private static final String SNAPSHOT_FIELDS = ",p.secret_enc," + PROMPT_CACHE
+            + ",p.resource_tags,p.team_id,p.primary_account_tags," + PASSTHROUGH_MATCH + ",p.request_parameters";
+
+    record SnapshotTarget(Route route, CapturedRoute captured) {}
+
+    Map<String, List<SnapshotTarget>> snapshotTargets(Connection c, List<String> ids) throws SQLException {
+        var targets = new java.util.LinkedHashMap<String, List<SnapshotTarget>>();
+        String eligible = " WHERE m.id IN (" + placeholders(ids.size()) + ") AND " + ELIGIBLE_TARGET;
+        String sql = PRIMARY_COLUMNS + SNAPSHOT_FIELDS + PRIMARY_TABLES + eligible + " UNION ALL " + BACKUP_COLUMNS
+                + SNAPSHOT_FIELDS + BACKUP_TABLES + eligible + ROUTE_ORDER;
+        try (var stmt = c.prepareStatement(sql)) {
+            int n = 1;
+            for (int branch = 0; branch < 2; branch++) for (String id : ids) stmt.setString(n++, id);
+            try (var r = stmt.executeQuery()) {
+                while (r.next()) {
+                    String id = r.getString(1), team = r.getString(6), name = r.getString(7);
+                    var group = targets.computeIfAbsent(id, ignored -> new ArrayList<>());
+                    if (group.size() >= 1 + MAX_FALLBACKS) continue;
+                    Route route = readRoute(r, team, name, name, null, false);
+                    String secret = cipher.decrypt(r.getString(35));
+                    if (secret == null) throw new Conflict();
+                    boolean platform =
+                            PLATFORM.equals(r.getString(38)) && LlmProviderAccountStore.supports(route.adapter());
+                    var model = new Model(
+                            id,
+                            team,
+                            name,
+                            route.providerId(),
+                            route.providerModel(),
+                            true,
+                            route.modelVersion(),
+                            route.capability(),
+                            null,
+                            AnthropicPromptCache.fromStorage(r.getString(36)),
+                            LlmResourceTags.fromStorage(r.getString(37)),
+                            platform ? route.providerId() : null,
+                            platform ? LlmResourceTags.fromStorage(r.getString(39)) : Map.of(),
+                            null,
+                            route.networks(),
+                            LlmPassthroughMatch.fromStorage(r.getString(40)),
+                            providerParameters(r.getString(41), route.adapter()));
+                    group.add(new SnapshotTarget(route, new CapturedRoute(model, route.adapter(), secret)));
+                }
+            }
+        }
+        return targets;
+    }
+
+    Map<String, ChatPolicy> snapshotPolicies(Connection c, Map<String, List<SnapshotTarget>> targets)
+            throws SQLException {
+        if (targets.isEmpty()) return Map.of();
+        var policies = new java.util.HashMap<String, ChatPolicy>();
+        try (var s = prepare(
+                        c,
+                        POLICY_COLUMNS + " WHERE id IN (" + placeholders(targets.size()) + ")",
+                        targets.keySet().toArray());
+                var r = s.executeQuery()) {
+            while (r.next()) {
+                String team = r.getString(1), id = r.getString(2);
+                var group = targets.get(id);
+                if (group == null || !team.equals(group.getFirst().route().teamId())) throw new Conflict();
+                policies.put(id, readChatPolicy(r, team, id));
+            }
+        }
+        if (policies.size() != targets.size()) throw new Conflict();
+        return policies;
+    }
+
+    private static String placeholders(int size) {
+        return String.join(",", java.util.Collections.nCopies(size, "?"));
     }
 
     @Override
@@ -1117,6 +1204,11 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             if (selected.wildcard()) c.rollback();
         }
         return dispatch.send(model, adapter, endpoint, secret);
+    }
+
+    Map<String, JdbcLlmProviderAccountStore.AccountState> captureAccountBatch(
+            Connection c, Map<String, Route> providers) throws SQLException {
+        return JdbcLlmProviderAccountStore.captureBatch(c, providers, cipher);
     }
 
     JdbcLlmProviderAccountStore.AccountState captureAccounts(Connection c, Route route) throws SQLException {

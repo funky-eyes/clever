@@ -185,6 +185,71 @@ class JdbcAuthenticationSnapshotLoaderTest {
         assertThat(before.changedUsers(loader.load())).containsExactly(newcomer.id());
     }
 
+    @Test
+    void duplicateTokenScopesAreDecodedOncePerGenerationAndChangesAreReread() throws Exception {
+        var db = policyDatabase();
+        var user = new JdbcIdentityStore(db).createUser("share", null, null, "hash", false, List.of());
+        var team = new JdbcIdentityStore(db)
+                .createTeam("shared-team", "", user.id(), List.of())
+                .id();
+        var tokens = new JdbcApiTokenStore(db);
+        for (String id : List.of("alpha", "beta"))
+            tokens.create(
+                    new ApiTokenRecord(id, user.id(), id, Set.of("tools.read"), Set.of(team), false, 100, 1000, null));
+        var loader = new JdbcAuthenticationSnapshotLoader(db, () -> 101);
+        var first = loader.load();
+        var a = new TokenClaims(user.id(), "alpha", "api", Set.of("tools.read"), Set.of(team), true, false, 100, 1000);
+        var b = new TokenClaims(user.id(), "beta", "api", Set.of("tools.read"), Set.of(team), true, false, 100, 1000);
+        var one = first.apiToken(a, 101, false);
+        var two = first.apiToken(b, 101, false);
+        assertThat(one.permissions()).isSameAs(two.permissions());
+        assertThat(one.teams()).isSameAs(two.teams());
+        assertThatThrownBy(() -> one.teams().add("more")).isInstanceOf(UnsupportedOperationException.class);
+        try (var c = db.getConnection();
+                var st = c.createStatement()) {
+            st.executeUpdate("UPDATE clever_api_token SET teams_json='[]' WHERE jti='beta'");
+            var changed = loader.load();
+            assertThat(first.sameData(changed)).isFalse();
+            assertThat(first.apiToken(b, 101, false).teams()).containsExactly(team);
+            assertThat(changed.apiToken(a, 101, false).teams()).containsExactly(team);
+            st.executeUpdate("UPDATE clever_api_token SET permissions_json='[1]' WHERE jti='beta'");
+            assertThatThrownBy(loader::load).isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Test
+    void repeatedAssignmentsDoNotMultiplyRolePermissionsOnTheWire() throws Exception {
+        var db = policyDatabase();
+        var ids = new JdbcIdentityStore(db);
+        var user = ids.createUser("shared-role", null, null, "hash", false, List.of());
+        try (var c = db.getConnection();
+                var sql = c.createStatement()) {
+            for (int i = 0; i < 20; i++) {
+                sql.executeUpdate(
+                        "INSERT INTO clever_user_role(id,user_id,role_name,scope_type,scope_id,granted_at) VALUES('team"
+                                + i + "','" + user.id() + "','team_admin','TEAM','team" + i + "',1)");
+            }
+            long assignments;
+            try (var count = sql.executeQuery("SELECT count(*) FROM clever_user_role")) {
+                count.next();
+                assignments = count.getLong(1);
+            }
+            sql.execute("SET QUERY_STATISTICS TRUE");
+            var loader = new JdbcAuthenticationSnapshotLoader(db, () -> 101);
+            var before = loader.load();
+            try (var q = sql.executeQuery(
+                    "SELECT MAX(max_row_count) FROM information_schema.query_statistics WHERE LOWER(sql_statement) LIKE 'select%clever_user_role %'")) {
+                assertThat(q.next()).isTrue();
+                assertThat(q.getLong(1))
+                        .as("one assignment per row, independent of the role size")
+                        .isEqualTo(assignments);
+            }
+            assertThat(sql.executeUpdate("DELETE FROM clever_role_permission WHERE role_name='team_admin'"))
+                    .isPositive();
+            assertThat(before.sameUsers(loader.load())).isFalse();
+        }
+    }
+
     private static JdbcDataSource policyDatabase() throws Exception {
         var ds = new JdbcDataSource();
         ds.setURL("jdbc:h2:mem:policy_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");

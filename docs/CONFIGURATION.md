@@ -107,7 +107,7 @@ Use your own stable JWT signing secret and initial administrator password, and p
 | OIDC | `CLEVER_OIDC_ISSUER`, `CLEVER_OIDC_AUDIENCE`, `CLEVER_OIDC_JWKS_URI` | Issuer and audience must be configured together |
 | Gateway OAuth | `CLEVER_OAUTH_*`, `CLEVER_DCR_*` | Discovery, protected-resource metadata, DCR and exchange bounds; see [OAuth/security](OAUTH_SECURITY.md) |
 | Telemetry | `CLEVER_OTEL_*`, `CLEVER_DATA_PLANE_AUDIT_*` | Opt-in tracing / asynchronous best-effort data-plane audit and configurable queue/retries; see [operations](OPERATIONS.md) |
-| JDBC snapshots | `CLEVER_SNAPSHOT_ENABLED`, `CLEVER_SNAPSHOT_MAX_STALENESS_MS` (5000), `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS`, `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` (3600000) | Configure refresh cadence, normal maximum age and outage age |
+| JDBC snapshots | `CLEVER_SNAPSHOT_ENABLED`, `CLEVER_SNAPSHOT_MAX_STALENESS_MS` (5000), `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` (5000), `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` (3600000) | Configure refresh cadence, normal maximum age and outage age |
 | Plugin concurrency | `CLEVER_PLUGIN_MAX_CONCURRENT` (0) | Zero or an omitted value imposes no plugin concurrency limit; set 1–4096 to enforce a shared semaphore limit |
 | jq filter workers | `CLEVER_JQ_FILTER_WORKERS` (0) | Zero or an omitted value imposes no concurrent worker limit; set 1–32 to enforce a semaphore limit. Input/output size and timeout limits remain active. |
 
@@ -132,11 +132,20 @@ CLEVER_ENCRYPTION_KEY=<base64 32-byte AES key>
 
 The production snapshot path defaults to enabled for a verified JDBC store domain. Set
 `CLEVER_SNAPSHOT_ENABLED=false` to disable it, or explicitly set it to `true` to require support at
-startup. With the implicit default, unsupported storage uses the established routes. The maximum age
-defaults to five seconds. The delay after each completed refresh attempt defaults to the smaller of
-1,250 ms and one quarter of the maximum age. To set the delay explicitly, use a positive integer
-`CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` below the maximum age. These timing settings also apply to
-the replica governance and shadow snapshots. JDBC-backed LLM routes always use their own verified
+startup. With the implicit default, unsupported storage uses the established routes. The normal maximum age and target refresh interval both
+default to five seconds for MCP, LLM, file, job, video, governance and shadow snapshots.
+An explicit `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` must be a positive integer no greater than
+the maximum age. If you set a maximum age below five seconds and omit the interval, the
+interval stays at one quarter of that age.
+
+The first load starts immediately. The scheduler caps the delay after each load to leave
+room for the next read before expiry. With the defaults it reserves twice the last load
+time, at least 100 ms and at most 2.5 seconds. A slow read leaves a minimum retry delay
+of 100 ms. The normal age still starts at the beginning of the successful read.
+Explicitly shorter intervals continue to apply when they fit within this budget.
+Allow for this cadence when checking whether a permission change has become visible.
+
+JDBC-backed LLM routes always use their own verified
 snapshot, including when MCP snapshots are disabled. Startup fails if that LLM transaction domain
 cannot be verified. A missing or expired generation fails closed in every LLM accounting mode.
 

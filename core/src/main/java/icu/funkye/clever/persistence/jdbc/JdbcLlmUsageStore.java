@@ -107,13 +107,14 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     // A semantic lookup can occupy slot one before the bounded inference attempts.
     private static final int MAX_EXPLANATION_ATTEMPTS = MAX_DIAGNOSTIC_ATTEMPTS + 1;
 
-    private static final String INSERT =
+    static final String USAGE_COLUMNS =
             """
             INSERT INTO clever_llm_usage (request_id,attempt_no,team_id,caller_id,model_id,alias_name,
             provider_id,provider_model,streaming,started_ms,usage_state,outcome,caller_lease_ms,model_lease_ms,provider_lease_ms,
             route_kind,route_provider_version,route_model_key,route_started_ms,route_expires_at_ms,route_fallback,account_id,member_id,
-            attribution_user_key,attribution_issuer_key,attribution_mapping_key)
+            attribution_user_key,attribution_issuer_key,attribution_mapping_key
             """;
+    private static final String INSERT = USAGE_COLUMNS + ") ";
     private static final String NO_QUOTAS =
             """
             WHERE NOT EXISTS (
@@ -838,14 +839,31 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             long tokenDelta)
             throws SQLException {
         boolean updated = settle(key, outcome, counts, audioDurationMillis, duration, first, refundable, tokenDelta);
-        if (updated) {
-            var observer = settledUsageObserver;
-            if (observer != null) notifySettled(observer, key);
-            if (!exporters.isEmpty()) {
-                for (var exporter : exporters) notifySettled(exporter, key);
-            }
-        }
+        if (updated) publishSettlement(key);
         return updated;
+    }
+
+    public static boolean batchable(LlmUsageEvent event) {
+        return PostgresLlmUsageBatch.supports(event);
+    }
+
+    /** Only for independent heads of local in-memory delivery groups. False leaves no writes committed. */
+    public boolean recordBatch(List<LlmUsageEvent> events) throws SQLException {
+        if (events.isEmpty() || events.size() > 128 || !events.stream().allMatch(JdbcLlmUsageStore::batchable))
+            return false;
+        try (var c = db.getConnection()) {
+            if (!PostgresLlmUsageBatch.write(c, events)) return false;
+        }
+        for (var event : events) {
+            if (event instanceof LlmUsageEvent.AttemptCompleted attempt) publishSettlement(attempt.key());
+        }
+        return true;
+    }
+
+    private void publishSettlement(Key key) {
+        var observer = settledUsageObserver;
+        if (observer != null) notifySettled(observer, key);
+        for (var exporter : exporters) notifySettled(exporter, key);
     }
 
     private static void notifySettled(Consumer<Key> observer, Key key) {
@@ -1097,9 +1115,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         return counts != null && counts.estimated();
     }
 
-    @Override
-    public void saveExplanation(String requestId, ExplanationOwner owner, RouteExplanation explanation)
-            throws SQLException {
+    static String encodeExplanation(RouteExplanation explanation) {
         var metadata = JSON.createObjectNode();
         var skips = metadata.putArray("skips");
         for (var skip : explanation.skips()) {
@@ -1109,7 +1125,13 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         for (var failure : explanation.attemptFailures()) {
             failures.addObject().put("attempt", failure.ordinal()).put("reason", failure.reason());
         }
-        String encoded = metadata.toString();
+        return metadata.toString();
+    }
+
+    @Override
+    public void saveExplanation(String requestId, ExplanationOwner owner, RouteExplanation explanation)
+            throws SQLException {
+        String encoded = encodeExplanation(explanation);
         try (var c = db.getConnection()) {
             c.setAutoCommit(false);
             try (var s = c.prepareStatement(
@@ -1304,7 +1326,11 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     @Override
     public int purgeExpiredExplanations() throws SQLException {
         try (var c = db.getConnection()) {
-            var expired = "recorded_ms < (" + JdbcLlmQuotaStore.clockMillis(c) + ")-" + DIAGNOSTICS_WINDOW_MILLIS;
+            // Evaluate PostgreSQL's volatile clock once per statement so the time index can bound the scan.
+            var clock = JdbcLlmQuotaStore.clockMillis(c);
+            if ("PostgreSQL".equals(c.getMetaData().getDatabaseProductName()))
+                clock = "SELECT CAST(" + clock + " AS BIGINT)";
+            var expired = "recorded_ms < (" + clock + ")-" + DIAGNOSTICS_WINDOW_MILLIS;
             var ids = new ArrayList<String>();
             try (var select = c.prepareStatement("SELECT request_id FROM clever_llm_route_explanation WHERE " + expired
                             + " ORDER BY recorded_ms LIMIT " + MAX_EXPLANATIONS_PER_PURGE);

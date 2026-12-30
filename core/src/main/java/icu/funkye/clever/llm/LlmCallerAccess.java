@@ -18,9 +18,12 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Shared data-plane authorization for model discovery and each outbound LLM attempt. */
 public final class LlmCallerAccess {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private final AuthService auth;
     private final LlmCallerStore store;
     private final LlmRegistry registry;
@@ -503,17 +506,23 @@ public final class LlmCallerAccess {
         return localHealth;
     }
 
-    private synchronized JdbcLlmCompositeSnapshotLoader.Snapshot reconcileHealth(
-            JdbcLlmCompositeSnapshotLoader.Snapshot snapshot) {
-        var latest = llmSnapshots.get();
-        if (!snapshot.samePolicyGeneration(latest)) throw new BoundedSnapshot.SnapshotUnavailableException();
-        snapshot = latest;
-        if (healthGeneration == snapshot) return snapshot;
-        if (healthGeneration != null)
-            snapshot.routes().changedHealthTargets(healthGeneration.routes()).forEach(localHealth::reset);
-        localHealth.retainTargets(snapshot.routes().healthTargets());
-        healthGeneration = snapshot;
-        return snapshot;
+    private JdbcLlmCompositeSnapshotLoader.Snapshot reconcileHealth(JdbcLlmCompositeSnapshotLoader.Snapshot snapshot) {
+        lock.lock();
+        try {
+            var latest = llmSnapshots.get();
+            if (!snapshot.samePolicyGeneration(latest)) throw new BoundedSnapshot.SnapshotUnavailableException();
+            snapshot = latest;
+            if (healthGeneration == snapshot) return snapshot;
+            if (healthGeneration != null)
+                snapshot.routes()
+                        .changedHealthTargets(healthGeneration.routes())
+                        .forEach(localHealth::reset);
+            localHealth.retainTargets(snapshot.routes().healthTargets());
+            healthGeneration = snapshot;
+            return snapshot;
+        } finally {
+            lock.unlock();
+        }
     }
 
     <T> T dispatch(Caller caller, LlmRegistry.Route route, Dispatch<T> transport) throws Exception {

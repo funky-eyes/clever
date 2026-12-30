@@ -32,6 +32,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static icu.funkye.clever.llm.LlmChatGuardrails.Direction.INPUT;
 import static icu.funkye.clever.llm.LlmChatGuardrails.Direction.OUTPUT;
@@ -42,6 +43,8 @@ import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOu
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.UPSTREAM_ERROR;
 
 final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
+    private final ReentrantLock sessionsLock = new ReentrantLock();
+
     private static final int MAX_TASKS_PER_CONNECTION = 128;
     private final LlmCallerAccess callers;
     private final UpstreamTargetPolicy targets;
@@ -97,12 +100,15 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
         } catch (AuthenticationException denied) {
             return reject(401, "invalid_api_key", "A valid LLM caller token is required");
         }
-        synchronized (sessions) {
+        sessionsLock.lock();
+        try {
             if (stopping) return reject(503, "fun_asr_unavailable", "Fun-ASR gateway unavailable");
             if (!slots.tryAcquire()) return reject(429, "fun_asr_capacity", "Fun-ASR connection capacity exhausted");
             var connection = new Connection(request, client);
             sessions.add(connection);
             return OpenResult.accept(connection);
+        } finally {
+            sessionsLock.unlock();
         }
     }
 
@@ -113,10 +119,13 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
     @Override
     public void close() {
         List<Connection> active;
-        synchronized (sessions) {
+        sessionsLock.lock();
+        try {
             if (stopping) return;
             stopping = true;
             active = List.copyOf(sessions);
+        } finally {
+            sessionsLock.unlock();
         }
         for (var connection : active) connection.end(1001, "Gateway shutdown", SHUTDOWN);
         workers.shutdown();
@@ -132,6 +141,8 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
     }
 
     private final class Connection implements Session {
+        private final ReentrantLock lock = new ReentrantLock();
+
         private final GatewayRequest request;
         private final icu.funkye.clever.routing.Router.McpHttpSnapshot httpPolicy;
         private final Peer client;
@@ -152,12 +163,15 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
 
         @Override
         public void connected() {
-            synchronized (this) {
+            lock.lock();
+            try {
                 if (ended) {
                     client.close(1001, "Gateway shutdown");
                     return;
                 }
                 connected = true;
+            } finally {
+                lock.unlock();
             }
             long interval = Math.max(1, Math.min(1_000, idle.toMillis()));
             watchdog = loops.next().scheduleWithFixedDelay(this::checkTime, interval, interval, TimeUnit.MILLISECONDS);
@@ -181,12 +195,15 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
                 var command = LlmFunAsrWire.start(message);
                 if (command == null) return deny("", "invalid_request", "Expected an audio/asr/recognition run-task");
                 Task next;
-                synchronized (this) {
+                lock.lock();
+                try {
                     if (ended) return closed();
                     if (taskIds.size() >= MAX_TASKS_PER_CONNECTION || !taskIds.add(command.id()))
                         return deny(command.id(), "invalid_request", "Task ID or connection task limit exceeded");
                     next = new Task(this, command);
                     active = next;
+                } finally {
+                    lock.unlock();
                 }
                 return next.start();
             });
@@ -257,8 +274,13 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
                     .whenComplete((ignored, failure) -> end(status, "", outcome));
         }
 
-        private synchronized void clear(Task task) {
-            if (active == task) active = null;
+        private void clear(Task task) {
+            lock.lock();
+            try {
+                if (active == task) active = null;
+            } finally {
+                lock.unlock();
+            }
         }
 
         @Override
@@ -269,20 +291,26 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
         private void end(int status, String reason, LlmStreamOutcome outcome) {
             Task current;
             boolean closePeer;
-            synchronized (this) {
+            lock.lock();
+            try {
                 if (ended) return;
                 ended = true;
                 current = active;
                 active = null;
                 closePeer = connected;
+            } finally {
+                lock.unlock();
             }
             var timer = watchdog;
             if (timer != null) timer.cancel(false);
             if (current != null) current.finish(outcome);
             if (closePeer) client.close(status, reason);
-            synchronized (sessions) {
+            sessionsLock.lock();
+            try {
                 sessions.remove(this);
                 slots.release();
+            } finally {
+                sessionsLock.unlock();
             }
         }
 
@@ -300,6 +328,8 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
     private record Binding(LlmRegistry.Model model, URI base, String secretHash) {}
 
     private final class Task implements LlmRealtimeSocket.Listener {
+        private final ReentrantLock lock = new ReentrantLock();
+
         private final Connection connection;
         private final LlmFunAsrWire.Start command;
         private final LlmRealtimeSocket socket = new LlmRealtimeSocket(this);
@@ -367,12 +397,15 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
                                 true,
                                 lease,
                                 metrics));
-                synchronized (this) {
+                lock.lock();
+                try {
                     if (outcome != null) {
                         started.finishAudio(outcome, null);
                         throw new InterruptedException();
                     }
                     attempt = started;
+                } finally {
+                    lock.unlock();
                 }
                 // The provider snapshot and authorization are checked again after DNS and quota admission.
                 callers.dispatch(caller, route, (fresh, current, adapter, endpoint, currentSecret) -> {
@@ -380,9 +413,12 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
                     ensureOpen();
                     long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
                     if (remaining <= 0) throw new HttpTimeoutException("Fun-ASR upstream upgrade timed out");
-                    synchronized (this) {
+                    lock.lock();
+                    try {
                         ensureOpen();
                         started.dispatched();
+                    } finally {
+                        lock.unlock();
                     }
                     socket.connect(
                             loops,
@@ -504,12 +540,17 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
             ensureOpen();
         }
 
-        private synchronized void touch(Long observed) {
-            if (outcome != null) return;
-            if (observed != null)
-                durationMillis = durationMillis == null ? observed : Math.max(durationMillis, observed);
-            if (attempt != null) attempt.content();
-            connection.lastActivity = System.nanoTime();
+        private void touch(Long observed) {
+            lock.lock();
+            try {
+                if (outcome != null) return;
+                if (observed != null)
+                    durationMillis = durationMillis == null ? observed : Math.max(durationMillis, observed);
+                if (attempt != null) attempt.content();
+                connection.lastActivity = System.nanoTime();
+            } finally {
+                lock.unlock();
+            }
         }
 
         private CompletionStage<Void> upstreamInvalid() {
@@ -527,7 +568,8 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
         }
 
         private void finish(LlmStreamOutcome result) {
-            synchronized (this) {
+            lock.lock();
+            try {
                 if (outcome != null) return;
                 outcome = result;
                 var started = attempt;
@@ -535,6 +577,8 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
                     Long observed = durationMillis;
                     workers.execute(() -> started.finishAudio(result, observed));
                 }
+            } finally {
+                lock.unlock();
             }
             if (result != SUCCESS) cancelled.complete(null);
             socket.close(result == SUCCESS ? 1000 : 1001);

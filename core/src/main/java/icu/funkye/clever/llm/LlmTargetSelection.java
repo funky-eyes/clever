@@ -9,10 +9,13 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 
 /** Orders targets after protocol eligibility and before the per-attempt registry and quota gates. */
 final class LlmTargetSelection {
+    private final ReentrantLock lock = new ReentrantLock();
+
     static final String SESSION_HEADER = "X-Clever-Session-ID";
     private static final Pattern SESSION_ID = Pattern.compile("[A-Za-z0-9._~-]{1,128}");
     private static final int MAX_SCHEDULES = 4096;
@@ -134,26 +137,31 @@ final class LlmTargetSelection {
                 "Least-cost routing needs comparable current target prices.");
     }
 
-    private synchronized int weightedRoundRobin(List<Route> routes) {
-        var first = routes.getFirst();
-        var pool = new Pool(
-                first.modelId(),
-                first.modelVersion(),
-                routes.stream()
-                        .map(route -> new Member(route.providerId(), route.weight()))
-                        .toList());
-        var current = scores.computeIfAbsent(pool, ignored -> new int[routes.size()]);
-        if (scores.size() > MAX_SCHEDULES) scores.pollFirstEntry();
-        int selected = 0;
-        int total = 0;
-        for (int i = 0; i < routes.size(); i++) {
-            int weight = routes.get(i).weight();
-            total += weight;
-            current[i] += weight;
-            if (current[i] > current[selected]) selected = i;
+    private int weightedRoundRobin(List<Route> routes) {
+        lock.lock();
+        try {
+            var first = routes.getFirst();
+            var pool = new Pool(
+                    first.modelId(),
+                    first.modelVersion(),
+                    routes.stream()
+                            .map(route -> new Member(route.providerId(), route.weight()))
+                            .toList());
+            var current = scores.computeIfAbsent(pool, ignored -> new int[routes.size()]);
+            if (scores.size() > MAX_SCHEDULES) scores.pollFirstEntry();
+            int selected = 0;
+            int total = 0;
+            for (int i = 0; i < routes.size(); i++) {
+                int weight = routes.get(i).weight();
+                total += weight;
+                current[i] += weight;
+                if (current[i] > current[selected]) selected = i;
+            }
+            current[selected] -= total;
+            return selected;
+        } finally {
+            lock.unlock();
         }
-        current[selected] -= total;
-        return selected;
     }
 
     private static List<Route> rendezvous(List<Route> routes, String callerId, String sessionId) {

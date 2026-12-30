@@ -579,8 +579,72 @@ class BoundedSnapshotTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new BoundedSnapshot<>(() -> "v", Duration.ofSeconds(1), Duration.ZERO))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new BoundedSnapshot<>(() -> "v", Duration.ofSeconds(1), Duration.ofSeconds(1)))
+        assertThatThrownBy(() -> new BoundedSnapshot<>(() -> "v", Duration.ofMillis(1001), Duration.ofSeconds(1)))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void deadlineBudgetIncludesLoadDurationAndBoundsRetriesWithoutOverflow() {
+        long ms = 1_000_000;
+        assertThat(BoundedSnapshot.nextDelayNanos(FIVE_SECONDS, FIVE_SECONDS, 20 * ms))
+                .isEqualTo(4880 * ms);
+        assertThat(BoundedSnapshot.nextDelayNanos(FIVE_SECONDS, FIVE_SECONDS, 200 * ms))
+                .isEqualTo(4400 * ms);
+        assertThat(BoundedSnapshot.nextDelayNanos(FIVE_SECONDS, FIVE_SECONDS, Long.MAX_VALUE))
+                .isEqualTo(100 * ms);
+        assertThat(BoundedSnapshot.nextDelayNanos(250 * ms, FIVE_SECONDS, 20 * ms))
+                .isEqualTo(250 * ms);
+        assertThat(BoundedSnapshot.nextDelayNanos(5 * ms, 5 * ms, 2 * ms)).isEqualTo(1_250_000L);
+        assertThat(BoundedSnapshot.nextDelayNanos(FIVE_SECONDS, 30 * FIVE_SECONDS, 20 * ms))
+                .isEqualTo(FIVE_SECONDS);
+    }
+
+    @Test
+    void equalCadenceKeepsOriginalLoadStartAsStrictExpiry() {
+        var tick = new AtomicLong();
+        var age = Duration.ofSeconds(5);
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> {
+                    tick.addAndGet(100_000_000L);
+                    return "initial";
+                },
+                age,
+                age,
+                tick::get)) {
+            snapshot.refresh();
+            tick.set(FIVE_SECONDS - 1);
+            assertThat(snapshot.get()).isEqualTo("initial");
+            tick.incrementAndGet();
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        }
+    }
+
+    @Test
+    void equalCadenceRepublishesChangedData() throws Exception {
+        var next = new CountDownLatch(1);
+        var loads = new AtomicInteger();
+        var age = Duration.ofMillis(200);
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> {
+                    if (loads.incrementAndGet() == 1) return "first";
+                    next.countDown();
+                    return "changed";
+                },
+                age,
+                age)) {
+            snapshot.start();
+            snapshot.start();
+            assertThat(next.await(5, TimeUnit.SECONDS)).isTrue();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (System.nanoTime() < deadline) {
+                try {
+                    if (snapshot.get().equals("changed")) return;
+                } catch (BoundedSnapshot.SnapshotUnavailableException ignored) {
+                }
+                Thread.onSpinWait();
+            }
+            throw new AssertionError("replacement did not become visible");
+        }
     }
 
     @Test

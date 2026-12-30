@@ -7,10 +7,13 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 
 /** Bounded source-IP allowlist and per-source limiter for the Prometheus scrape route. */
 final class MetricsAccessPolicy {
+    private final ReentrantLock clientLock = new ReentrantLock();
+
     private static final int MAX_TRACKED_CLIENTS = 4_096;
     private static final long MIN_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(1);
 
@@ -37,7 +40,8 @@ final class MetricsAccessPolicy {
         String socketPeer = ForwardedFor.socketPeerAddress(request.remoteAddress());
 
         long now = nanoTime.getAsLong();
-        synchronized (lastAcceptedByClient) {
+        clientLock.lock();
+        try {
             Long lastAccepted = lastAcceptedByClient.get(socketPeer);
             if (lastAccepted != null && now - lastAccepted < MIN_INTERVAL_NANOS) {
                 return Decision.RATE_LIMITED;
@@ -50,6 +54,8 @@ final class MetricsAccessPolicy {
 
             lastAcceptedByClient.put(socketPeer, now);
             return Decision.ALLOWED;
+        } finally {
+            clientLock.unlock();
         }
     }
 

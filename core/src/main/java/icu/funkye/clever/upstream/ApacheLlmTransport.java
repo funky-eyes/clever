@@ -37,6 +37,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.*;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Buffered inference and bounded streaming deliveries over the Apache HTTP runtime. */
 public final class ApacheLlmTransport implements AutoCloseable {
@@ -219,6 +221,9 @@ public final class ApacheLlmTransport implements AutoCloseable {
     }
 
     public static final class Stream implements AsyncResponseConsumer<Void> {
+        private final ReentrantLock lock = new ReentrantLock();
+        private final Condition streamChanged = lock.newCondition();
+
         private final CompletableFuture<StreamHeaders> headers = new CompletableFuture<>();
         private final CompletableFuture<Void> completed = new CompletableFuture<>();
         private final int batchLimit;
@@ -245,26 +250,37 @@ public final class ApacheLlmTransport implements AutoCloseable {
             this.batchLimit = batchLimit;
             this.credit = credit;
             completed.whenComplete((value, failure) -> {
-                synchronized (this) {
+                lock.lock();
+                try {
                     ended = true;
                     operation = null;
                     capacity = null;
                     if (failure != null) headers.completeExceptionally(failure);
-                    notifyAll();
+                    streamChanged.signalAll();
+                } finally {
+                    lock.unlock();
                 }
             });
         }
 
-        private synchronized boolean closed() {
-            return cancelled;
+        private boolean closed() {
+            lock.lock();
+            try {
+                return cancelled;
+            } finally {
+                lock.unlock();
+            }
         }
 
         private void attach(Future<?> value) {
-            synchronized (this) {
+            lock.lock();
+            try {
                 if (!ended) {
                     operation = value;
                     return;
                 }
+            } finally {
+                lock.unlock();
             }
             value.cancel(true);
         }
@@ -274,37 +290,52 @@ public final class ApacheLlmTransport implements AutoCloseable {
         }
 
         @Override
-        public synchronized void consumeResponse(
+        public void consumeResponse(
                 HttpResponse response, EntityDetails entity, HttpContext context, FutureCallback<Void> callback) {
-            this.callback = callback;
-            headers.complete(new StreamHeaders(response.getCode(), ApacheAsyncSupport.headers(response)));
-            if (entity == null) callback.completed(null);
+            lock.lock();
+            try {
+                this.callback = callback;
+                headers.complete(new StreamHeaders(response.getCode(), ApacheAsyncSupport.headers(response)));
+                if (entity == null) callback.completed(null);
+            } finally {
+                lock.unlock();
+            }
         }
 
         @Override
         public void informationResponse(HttpResponse response, HttpContext context) {}
 
         @Override
-        public synchronized void updateCapacity(CapacityChannel channel) throws IOException {
-            if (ended) return;
-            if (size == 0) channel.update(credit);
-            else capacity = channel;
+        public void updateCapacity(CapacityChannel channel) throws IOException {
+            lock.lock();
+            try {
+                if (ended) return;
+                if (size == 0) channel.update(credit);
+                else capacity = channel;
+            } finally {
+                lock.unlock();
+            }
         }
 
         @Override
-        public synchronized void consume(ByteBuffer data) throws IOException {
-            int length = data.remaining();
-            if (cancelled) {
-                data.position(data.limit());
-                return;
+        public void consume(ByteBuffer data) throws IOException {
+            lock.lock();
+            try {
+                int length = data.remaining();
+                if (cancelled) {
+                    data.position(data.limit());
+                    return;
+                }
+                if (length > batchLimit - size) throw new IOException("Provider stream delivery exceeded limit");
+                if (pending == null) pending = new byte[length];
+                else if (length > pending.length - size)
+                    pending = Arrays.copyOf(pending, Math.min(batchLimit, Math.max(size + length, pending.length * 2)));
+                data.get(pending, size, length);
+                size += length;
+                streamChanged.signalAll();
+            } finally {
+                lock.unlock();
             }
-            if (length > batchLimit - size) throw new IOException("Provider stream delivery exceeded limit");
-            if (pending == null) pending = new byte[length];
-            else if (length > pending.length - size)
-                pending = Arrays.copyOf(pending, Math.min(batchLimit, Math.max(size + length, pending.length * 2)));
-            data.get(pending, size, length);
-            size += length;
-            notifyAll();
         }
 
         public ByteBuffer read(long deadline) throws IOException, InterruptedException {
@@ -316,52 +347,76 @@ public final class ApacheLlmTransport implements AutoCloseable {
             return read(deadline, true);
         }
 
-        private synchronized ByteBuffer read(long deadline, boolean allowEof) throws IOException, InterruptedException {
-            while (size == 0 && !ended) {
-                long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) throw new HttpTimeoutException("Provider stream deadline expired");
-                TimeUnit.NANOSECONDS.timedWait(this, remaining);
+        private ByteBuffer read(long deadline, boolean allowEof) throws IOException, InterruptedException {
+            lock.lock();
+            try {
+                while (size == 0 && !ended) {
+                    long remaining = deadline - System.nanoTime();
+                    if (remaining <= 0) throw new HttpTimeoutException("Provider stream deadline expired");
+                    streamChanged.awaitNanos(remaining);
+                }
+                if (size == 0) {
+                    if (!allowEof || cancelled)
+                        throw new IOException("Provider stream closed before its terminal event");
+                    await(completed, deadline - System.nanoTime());
+                    return null;
+                }
+                var batch = ByteBuffer.wrap(pending, 0, size);
+                pending = null;
+                size = 0;
+                var window = capacity;
+                capacity = null;
+                if (window != null && !ended) window.update(credit);
+                return batch;
+            } finally {
+                lock.unlock();
             }
-            if (size == 0) {
-                if (!allowEof || cancelled) throw new IOException("Provider stream closed before its terminal event");
-                await(completed, deadline - System.nanoTime());
-                return null;
+        }
+
+        @Override
+        public void streamEnd(List<? extends Header> trailers) {
+            lock.lock();
+            try {
+                callback.completed(null);
+            } finally {
+                lock.unlock();
             }
-            var batch = ByteBuffer.wrap(pending, 0, size);
-            pending = null;
-            size = 0;
-            var window = capacity;
-            capacity = null;
-            if (window != null && !ended) window.update(credit);
-            return batch;
         }
 
         @Override
-        public synchronized void streamEnd(List<? extends Header> trailers) {
-            callback.completed(null);
+        public void failed(Exception failure) {
+            lock.lock();
+            try {
+                if (callback != null) callback.failed(failure);
+            } finally {
+                lock.unlock();
+            }
         }
 
         @Override
-        public synchronized void failed(Exception failure) {
-            if (callback != null) callback.failed(failure);
-        }
-
-        @Override
-        public synchronized void releaseResources() {
-            callback = null;
-            capacity = null;
+        public void releaseResources() {
+            lock.lock();
+            try {
+                callback = null;
+                capacity = null;
+            } finally {
+                lock.unlock();
+            }
         }
 
         public void cancel() {
             Future<?> active;
-            synchronized (this) {
+            lock.lock();
+            try {
                 cancelled = ended = true;
                 pending = null;
                 size = 0;
                 active = operation;
                 operation = null;
                 capacity = null;
-                notifyAll();
+                streamChanged.signalAll();
+            } finally {
+                lock.unlock();
             }
             headers.cancel(false);
             completed.cancel(false);

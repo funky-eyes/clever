@@ -28,10 +28,13 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.Future;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 
 /** Owns the application's Apache HTTP client reactor. Each transport registers a separate connection pool. */
 public final class ApacheHttpRuntime implements AutoCloseable {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private final ApacheConnectionPools pools = new ApacheConnectionPools();
     private final CloseableHttpAsyncClient client;
     private final Map<Duration, ApacheAsyncHttpTransport> boundedTransports = new HashMap<>();
@@ -59,12 +62,17 @@ public final class ApacheHttpRuntime implements AutoCloseable {
                 .build();
     }
 
-    synchronized BoundedHttpClient boundedClient(Duration connectTimeout) {
-        if (closed) throw new IllegalStateException("Apache HTTP runtime is closed");
-        return boundedTransports.computeIfAbsent(
-                connectTimeout,
-                duration -> new ApacheAsyncHttpTransport(
-                        this, duration, SSLContexts.createSystemDefault(), ProxySelector.getDefault()))::send;
+    BoundedHttpClient boundedClient(Duration connectTimeout) {
+        lock.lock();
+        try {
+            if (closed) throw new IllegalStateException("Apache HTTP runtime is closed");
+            return boundedTransports.computeIfAbsent(
+                    connectTimeout,
+                    duration -> new ApacheAsyncHttpTransport(
+                            this, duration, SSLContexts.createSystemDefault(), ProxySelector.getDefault()))::send;
+        } finally {
+            lock.unlock();
+        }
     }
 
     private static Profile profile(HttpContext context) {
@@ -131,11 +139,14 @@ public final class ApacheHttpRuntime implements AutoCloseable {
 
     @Override
     public void close() {
-        synchronized (this) {
+        lock.lock();
+        try {
             if (closed) return;
             closed = true;
             boundedTransports.values().forEach(ApacheAsyncHttpTransport::close);
             boundedTransports.clear();
+        } finally {
+            lock.unlock();
         }
         client.initiateShutdown();
         try {

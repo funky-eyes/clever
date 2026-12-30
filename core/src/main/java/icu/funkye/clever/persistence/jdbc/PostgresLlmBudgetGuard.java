@@ -9,14 +9,17 @@ import java.sql.SQLTransientException;
 import java.util.LinkedHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 
 /**
  * Local scheduling hints learned from committed PostgreSQL holds. A cold start, peer replay, policy
  * change or eviction can only affect scheduling and query choice. Every attempt still goes through the
- * authoritative database predicates and locks. Never wait or borrow a connection under the map monitor.
+ * authoritative database predicates and locks. Never wait or borrow a connection while holding the map lock.
  */
 final class PostgresLlmBudgetGuard {
+    private final ReentrantLock lock = new ReentrantLock();
+
     private static final int TEAM_SLOTS = 2;
     private static final long POLICY_NANOS = TimeUnit.SECONDS.toNanos(10);
     // A one-hour Realtime session can outlive many changes to its team's policy.
@@ -58,22 +61,26 @@ final class PostgresLlmBudgetGuard {
         return enabled;
     }
 
-    synchronized void remember(
-            LlmRegistry.Model model, LlmUsageStore.Key key, JdbcLlmSpendStore.Reservation reservation) {
-        String team = model.teamId();
-        var route = new Route(team, model.providerId(), model.providerModel());
-        if (reservation != JdbcLlmSpendStore.Reservation.SHARED) teams.remove(team);
-        if (reservation == JdbcLlmSpendStore.Reservation.UNPRICED) {
-            prices.remove(route);
-            return;
+    void remember(LlmRegistry.Model model, LlmUsageStore.Key key, JdbcLlmSpendStore.Reservation reservation) {
+        lock.lock();
+        try {
+            String team = model.teamId();
+            var route = new Route(team, model.providerId(), model.providerModel());
+            if (reservation != JdbcLlmSpendStore.Reservation.SHARED) teams.remove(team);
+            if (reservation == JdbcLlmSpendStore.Reservation.UNPRICED) {
+                prices.remove(route);
+                return;
+            }
+            // One transaction can prepare while the other holds the common budget row. Both phases
+            // join the same fair queue so new admissions cannot keep jumping ahead of settlements.
+            long now = clock.getAsLong();
+            if (reservation == JdbcLlmSpendStore.Reservation.SHARED) rememberTeam(team, now);
+            var charge = new Hint<>(now, team);
+            put(prices, route, charge, POLICY_NANOS);
+            put(attempts, key, charge, ATTEMPT_NANOS);
+        } finally {
+            lock.unlock();
         }
-        // One transaction can prepare while the other holds the common budget row. Both phases
-        // join the same fair queue so new admissions cannot keep jumping ahead of settlements.
-        long now = clock.getAsLong();
-        if (reservation == JdbcLlmSpendStore.Reservation.SHARED) rememberTeam(team, now);
-        var charge = new Hint<>(now, team);
-        put(prices, route, charge, POLICY_NANOS);
-        put(attempts, key, charge, ATTEMPT_NANOS);
     }
 
     private void rememberTeam(String team, long now) {
@@ -97,31 +104,52 @@ final class PostgresLlmBudgetGuard {
         return hint.value().availablePermits() == TEAM_SLOTS && !hint.value().hasQueuedThreads();
     }
 
-    synchronized void forget(LlmUsageStore.Key key) {
-        attempts.remove(key);
+    void forget(LlmUsageStore.Key key) {
+        lock.lock();
+        try {
+            attempts.remove(key);
+        } finally {
+            lock.unlock();
+        }
     }
 
-    synchronized boolean priced(String team, String provider, String wireModel) {
-        return current(prices.get(new Route(team, provider, wireModel)), POLICY_NANOS);
+    boolean priced(String team, String provider, String wireModel) {
+        lock.lock();
+        try {
+            return current(prices.get(new Route(team, provider, wireModel)), POLICY_NANOS);
+        } finally {
+            lock.unlock();
+        }
     }
 
-    synchronized boolean priced(LlmUsageStore.Key key) {
-        return current(attempts.get(key), ATTEMPT_NANOS);
+    boolean priced(LlmUsageStore.Key key) {
+        lock.lock();
+        try {
+            return current(attempts.get(key), ATTEMPT_NANOS);
+        } finally {
+            lock.unlock();
+        }
     }
 
     Permit admission(String team) throws SQLException {
         Hint<Semaphore> hint;
-        synchronized (this) {
+        lock.lock();
+        try {
             hint = teams.get(team);
+        } finally {
+            lock.unlock();
         }
         return acquire(hint, false);
     }
 
     Permit settlement(LlmUsageStore.Key key) throws SQLException {
         Hint<Semaphore> hint;
-        synchronized (this) {
+        lock.lock();
+        try {
             var charge = attempts.get(key);
             hint = current(charge, ATTEMPT_NANOS) ? teams.get(charge.value()) : null;
+        } finally {
+            lock.unlock();
         }
         return acquire(hint, true);
     }
