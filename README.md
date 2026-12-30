@@ -8,7 +8,7 @@ Route, secure and observe your AI infrastructure from one place.
 
 <a href="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml"><img alt="JVM build" src="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main"></a> <a href="LICENSE"><img alt="Apache-2.0 AND Anti-996 1.0 Draft" src="https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue"></a> <img alt="Java 25" src="https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&amp;logoColor=white"> <img alt="Netty" src="https://img.shields.io/badge/Netty-gateway-087f8c"> <img alt="MCP" src="https://img.shields.io/badge/MCP-tools-6750A4"> <img alt="A2A" src="https://img.shields.io/badge/A2A-agents-0066cc"> <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-JDBC-2e7d32">
 
-**[Quick Start](#quick-start)** &nbsp; · &nbsp; **[Documentation](docs/guide/en-US/README.md)** &nbsp; · &nbsp; **[Contribute](CONTRIBUTING.md)**
+**[Quick Start](#quick-start)** &nbsp; · &nbsp; **[Documentation](docs/guide/en-US/README.md)** &nbsp; · &nbsp; **[Benchmarks](docs/benchmarks/README.md)** &nbsp; · &nbsp; **[Contribute](CONTRIBUTING.md)**
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
@@ -189,6 +189,11 @@ Core design: Netty I/O dispatches bounded immutable requests to Java virtual-thr
 - [ContextForge compatibility scope](docs/COMPATIBILITY.md) and [historical development archive](docs/archive/development-history.md)
 
 For contributor/agent constraints see [AGENTS.md](AGENTS.md). Release candidates must pass the checks on the **exact commit and exact packaged binary**; green unit tests alone are not a GA declaration.
+
+## Benchmarks
+
+- In [MCP run B1](docs/benchmarks/README.md#mcp-comparison), Clever reached 4,911.9 QPS for `tools/list` and 1,995.0 QPS for `tools/call`. AISIX and IBM Context Forge figures are from November.
+- In the [LLM test at 100 RPS](docs/benchmarks/README.md#llm-comparison), client P99 was 22.40 ms higher through Clever than with direct calls. Published increases were 0.90 ms for LiteLLM Rust and 4.40 ms for Bifrost. We avoid rankings because setups and enabled features differed.
 
 <details>
 <summary>Benchmark evidence and measurement notes</summary>

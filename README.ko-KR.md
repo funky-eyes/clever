@@ -8,7 +8,7 @@ AI 인프라의 라우팅, 보안과 관측을 한곳에서.
 
 <a href="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml"><img alt="JVM build" src="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main"></a> <a href="LICENSE"><img alt="Apache-2.0 AND Anti-996 1.0 Draft" src="https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue"></a> <img alt="Java 25" src="https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&amp;logoColor=white"> <img alt="Netty" src="https://img.shields.io/badge/Netty-gateway-087f8c"> <img alt="MCP" src="https://img.shields.io/badge/MCP-tools-6750A4"> <img alt="A2A" src="https://img.shields.io/badge/A2A-agents-0066cc"> <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-JDBC-2e7d32">
 
-**[빠른 시작](#quick-start)** &nbsp; · &nbsp; **[문서](docs/guide/ko-KR/README.md)** &nbsp; · &nbsp; **[기여하기](CONTRIBUTING.md)**
+**[빠른 시작](#quick-start)** &nbsp; · &nbsp; **[문서](docs/guide/ko-KR/README.md)** &nbsp; · &nbsp; **[벤치마크](docs/benchmarks/README.ko-KR.md)** &nbsp; · &nbsp; **[기여하기](CONTRIBUTING.md)**
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
@@ -198,6 +198,11 @@ CLEVER_JVM_GC=ZGC
 - [ContextForge 호환 범위](docs/COMPATIBILITY.md) & [과거 개발 기록](docs/archive/development-history.md)
 
 기여자 및 에이전트 규칙은 [AGENTS.md](AGENTS.md)를 참고하세요. 릴리스 후보는 **정확한 커밋 및 실제 패키징된 바이너리**를 기준으로 검증되어야 하며, 단위 테스트 통과만으로 GA를 선언할 수 없습니다.
+
+## 벤치마크
+
+- [MCP B1 측정](docs/benchmarks/README.ko-KR.md#mcp-comparison)에서 Clever는 `tools/list` 4,911.9 QPS, `tools/call` 1,995.0 QPS를 기록했습니다. AISIX와 IBM Context Forge의 수치는 11월 측정값입니다.
+- [LLM 테스트(100 RPS)](docs/benchmarks/README.ko-KR.md#llm-comparison)에서 Clever를 경유한 클라이언트 P99 지연 시간은 직접 호출보다 22.40 ms 길었습니다. 공개된 증가폭은 LiteLLM Rust가 0.90 ms, Bifrost가 4.40 ms입니다. 측정 환경과 활성화한 기능이 달라 순위를 매기지 않았습니다.
 
 <details>
 <summary>벤치마크 근거 및 측정 조건</summary>

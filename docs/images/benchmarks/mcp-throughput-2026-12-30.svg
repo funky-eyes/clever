@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="332" viewBox="0 0 1040 332" role="img" aria-labelledby="title desc">
+  <title id="title">MCP throughput</title>
+  <desc id="desc">Four HTTP/1.1 requests in flight. Clever used Apache HttpClient. The two November references used Reactor Netty.</desc>
+  <rect width="1040" height="332" rx="15" fill="#f6f8fa"/>
+  <g font-family="Inter, Arial, Helvetica, sans-serif" fill="#142638">
+    <text x="26" y="41" font-size="24" font-weight="700" fill="#142638" text-anchor="start">MCP throughput</text>
+    <text x="1012" y="40" font-size="17" font-weight="600" fill="#415974" text-anchor="end">QPS · higher is better</text>
+    <path d="M24 61 L1016 61" fill="none" stroke="#d3dce3"/>
+    <text x="26" y="96" font-size="16" font-weight="600" fill="#465c71" text-anchor="start">HTTP/1.1 · 4 in flight</text>
+    <text x="246" y="97" font-size="20" font-weight="700" fill="#142638" text-anchor="start">tools/list</text>
+    <path d="M246 133 L246 315" fill="none" stroke="#b1c1d0"/>
+    <text x="246" y="122" font-size="14" font-weight="500" fill="#52687d" text-anchor="start">0</text>
+    <path d="M377 133 L377 315" fill="none" stroke="#dce4eb"/>
+    <text x="377" y="122" font-size="14" font-weight="500" fill="#52687d" text-anchor="middle">2,500</text>
+    <path d="M508 133 L508 315" fill="none" stroke="#dce4eb"/>
+    <text x="508" y="122" font-size="14" font-weight="500" fill="#52687d" text-anchor="middle">5,000</text>
+    <text x="650" y="97" font-size="20" font-weight="700" fill="#142638" text-anchor="start">tools/call</text>
+    <path d="M650 133 L650 315" fill="none" stroke="#b1c1d0"/>
+    <text x="650" y="122" font-size="14" font-weight="500" fill="#52687d" text-anchor="start">0</text>
+    <path d="M781 133 L781 315" fill="none" stroke="#dce4eb"/>
+    <text x="781" y="122" font-size="14" font-weight="500" fill="#52687d" text-anchor="middle">1,000</text>
+    <path d="M912 133 L912 315" fill="none" stroke="#dce4eb"/>
+    <text x="912" y="122" font-size="14" font-weight="500" fill="#52687d" text-anchor="middle">2,000</text>
+    <path d="M622 79 L622 312" fill="none" stroke="#d3dce3"/>
+    <text x="26" y="159" font-size="19" font-weight="700" fill="#006754" text-anchor="start">Clever B1</text>
+    <text x="26" y="179" font-size="14" font-weight="500" fill="#4a5d70" text-anchor="start">30 Dec 2026</text>
+    <rect x="246" y="150" width="257.384" height="21" rx="3.00" fill="#007861"/>
+    <text x="606" y="167" font-size="19" font-weight="700" fill="#006754" text-anchor="end">4,911.9</text>
+    <rect x="650" y="150" width="261.345" height="21" rx="3.00" fill="#007861"/>
+    <text x="1010" y="167" font-size="19" font-weight="700" fill="#006754" text-anchor="end">1,995.0</text>
+    <text x="26" y="221" font-size="19" font-weight="700" fill="#142638" text-anchor="start">AISIX</text>
+    <text x="26" y="241" font-size="14" font-weight="500" fill="#4a5d70" text-anchor="start">1.11.0 · 29 Nov</text>
+    <rect x="246" y="212" width="70.069" height="21" rx="3.00" fill="#506e96"/>
+    <text x="606" y="229" font-size="19" font-weight="700" fill="#1d3146" text-anchor="end">1,337.2</text>
+    <rect x="650" y="212" width="193.880" height="21" rx="3.00" fill="#506e96"/>
+    <text x="1010" y="229" font-size="19" font-weight="700" fill="#1d3146" text-anchor="end">1,480.0</text>
+    <text x="26" y="283" font-size="19" font-weight="700" fill="#142638" text-anchor="start">IBM Context Forge</text>
+    <text x="26" y="303" font-size="14" font-weight="500" fill="#4a5d70" text-anchor="start">1.1.1 · 29 Nov</text>
+    <rect x="246" y="274" width="2.279" height="21" rx="1.14" fill="#506e96"/>
+    <text x="606" y="291" font-size="19" font-weight="700" fill="#1d3146" text-anchor="end">43.5</text>
+    <rect x="650" y="274" width="4.415" height="21" rx="2.21" fill="#506e96"/>
+    <text x="1010" y="291" font-size="19" font-weight="700" fill="#1d3146" text-anchor="end">33.7</text>
+  </g>
+</svg>

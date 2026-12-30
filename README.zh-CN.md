@@ -8,7 +8,7 @@
 
 <a href="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml"><img alt="JVM build" src="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main"></a> <a href="LICENSE"><img alt="Apache-2.0 AND Anti-996 1.0 Draft" src="https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue"></a> <img alt="Java 25" src="https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&amp;logoColor=white"> <img alt="Netty" src="https://img.shields.io/badge/Netty-gateway-087f8c"> <img alt="MCP" src="https://img.shields.io/badge/MCP-tools-6750A4"> <img alt="A2A" src="https://img.shields.io/badge/A2A-agents-0066cc"> <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-JDBC-2e7d32">
 
-**[快速开始](#快速开始)** &nbsp; · &nbsp; **[使用文档](docs/guide/zh-CN/README.md)** &nbsp; · &nbsp; **[参与贡献](CONTRIBUTING.md)**
+**[快速开始](#快速开始)** &nbsp; · &nbsp; **[使用文档](docs/guide/zh-CN/README.md)** &nbsp; · &nbsp; **[压测报告](docs/benchmarks/README.zh-CN.md)** &nbsp; · &nbsp; **[参与贡献](CONTRIBUTING.md)**
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
@@ -190,6 +190,11 @@ CLEVER_JVM_GC=ZGC
 - [ContextForge 兼容范围](docs/COMPATIBILITY.md) & [历史开发归档](docs/archive/development-history.md)
 
 贡献者与 Agent 的约束请阅读 [AGENTS.md](AGENTS.md)。发布候选必须以**精确提交及其实际打包二进制产物**为对象通过检查；仅单元测试通过不代表正式 GA。
+
+## 压测报告
+
+- [MCP 复测 B1](docs/benchmarks/README.zh-CN.md#mcp-comparison) 中，Clever 的 `tools/list` 和 `tools/call` 分别达到 4,911.9 和 1,995.0 QPS。AISIX 和 IBM Context Forge 沿用 11 月的实测数据。
+- [LLM 压测（100 RPS）](docs/benchmarks/README.zh-CN.md#llm-comparison)中，经 Clever 转发的客户端 P99 比直连高 22.40 ms。LiteLLM Rust 和 Bifrost 的公开增量分别为 0.90 和 4.40 ms。测试环境和功能开关不同，结果仅供参考，不作排名。
 
 <details>
 <summary>性能测试证据与测量说明</summary>

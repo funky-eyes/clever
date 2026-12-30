@@ -1,6 +1,79 @@
-# Clever MCP 부하 테스트 종합 보고서
+# Clever 게이트웨이 벤치마크
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja-JP.md) | 한국어
+
+**2026-12-30**　·　[MCP](#mcp-comparison)　·　[LLM](#llm-comparison)　·　[기능 비교](#llm-features)　·　[B1 및 교차 측정](#mcp-http1-b1-2026-12-30)　·　[11월 비교](#java-comparison-500k)
+
+**MCP**　동시 요청 4개로 측정한 Clever B1의 처리량은 도구 목록 조회 **4,911.9 QPS**, 도구 호출 **1,995.0 QPS**였습니다. 두 수치 모두 11월에 측정한 AISIX와 Context Forge보다 높았습니다.
+
+**LLM**　100 RPS에서 Clever의 클라이언트 추가 지연 시간은 P99 기준 **22.40 ms**였습니다. BerriAI가 공개한 LiteLLM Rust와 Bifrost의 값은 각각 0.90 ms, 4.40 ms입니다.
+
+> 이번에 다시 측정한 대상은 Clever MCP입니다. 다른 MCP 제품은 11월 측정값을, LLM은 12월 30일의 별도 Clever 측정값과 BerriAI 공개 데이터를 사용했습니다. 환경과 사용 기능, 측정 시간이 다릅니다.
+
+<a id="mcp-comparison"></a>
+
+## MCP 처리량과 클라이언트 지연 시간
+
+모두 HTTP/1.1 폐쇄 루프에서 동시 요청 4개를 유지했습니다. `tools/list`는 도구 4개를 반환하고 `tools/call`은 Spring AI의 즉시 응답 도구를 호출했습니다. Clever B1은 12월 30일 최적화 후 Apache HttpClient로 처음 측정한 결과입니다. 11월 29일의 두 비교 대상은 Reactor Netty를 사용했고 사전 예열과 업스트림 네트워크 경로도 달랐습니다.
+
+![목록 조회와 호출의 성공 QPS. Clever B1은 4,911.9와 1,995.0, AISIX는 1,337.2와 1,480.0, Context Forge는 43.5와 33.7입니다.](../images/benchmarks/mcp-throughput-2026-12-30.svg)
+
+| 게이트웨이 | 메서드 | 성공 / 오류 | 성공 QPS | 클라이언트 P99 / P99.9 (ms) | 평균 코어 수 | 평균 메모리 (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **Clever B1** | `list` | 500,000 / 0 | **4,911.9** | 2.435 / 7.198 | 1.558 | 1,464.4 |
+| AISIX 1.11.0 | `list` | 500,000 / 0 | 1,337.2 | 9.290 / 18.309 | 0.705 | 52.0 |
+| IBM Context Forge 1.1.1 | `list` | 49,998 / 2 | 43.5 | 421.880 / 542.067 | 1.071 | 815.0 |
+| **Clever B1** | `call` | 500,000 / 0 | **1,995.0** | 5.040 / 11.018 | 1.364 | 1,581.0 |
+| AISIX 1.11.0 | `call` | 500,000 / 0 | 1,480.0 | 7.501 / 14.717 | 0.865 | 52.9 |
+| IBM Context Forge 1.1.1 | `call` | 10,000 / 0 | 33.7 | 516.938 / 713.965 | 1.262 | 807.0 |
+
+지연 시간에는 네트워크 왕복과 업스트림 대기가 포함됩니다. CPU와 메모리는 컨테이너 단위로 B1에서는 cgroup v2, 기존 자료에서는 cAdvisor로 측정했습니다. AISIX의 평균 메모리가 더 적고 호출 처리량은 코어당 1,711 QPS로 Clever의 1,462 QPS보다 높았습니다. Context Forge는 측정 구간이 짧았고 목록 조회 중 전송 오류 2건이 발생했습니다.
+
+[MCP CSV](results/2026-12-30/mcp.csv) · [B1 및 교차 측정](#mcp-http1-b1-2026-12-30) · [11월 비교](#java-comparison-500k) · [테스트 구성](#java-comparison-topology)
+
+<a id="llm-comparison"></a>
+
+## LLM 클라이언트 추가 지연 시간 · 100 RPS
+
+Chat과 Messages를 거의 절반씩 섞었고 전체 요청 중 약 절반이 스트리밍이었습니다. 입력은 1만–5만 토큰이며 모의 업스트림에는 1–5초 지연을 설정했습니다. 그래프에는 성공률 100%인 그룹만 표시하고 표에는 100 RPS 결과를 모두 담았습니다.
+
+![성공률 100%인 네 그룹의 추가 지연 시간 P50과 P99. Clever는 3.29 ms와 22.40 ms입니다.](../images/benchmarks/llm-overhead-2026-12-30.svg)
+
+| 게이트웨이 | 테스트 설정 | 성공률 | 추가 P50 (ms) | 추가 P99 (ms) | 평균 코어 수 | 최대 메모리 (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| LiteLLM Rust | BerriAI `full` | 100% | 0.40 | 0.90 | 0.260 | 659 |
+| Bifrost 2.3.0 | BerriAI `full` | 100% | 1.20 | 4.40 | 0.840 | 5,307 |
+| Portkey 1.15.2 | 라우팅만 `none` | 100% | 1.80 | 4.70 | 0.780 | 743 |
+| **Clever** | `memory` 비동기 과금 | 100% | 3.29 | **22.40** | 0.640 | 2,268 |
+| LiteLLM Python | BerriAI `full` | 29.3% | 56,914.80 | 173,336.20 | 3.860 | 16,076 |
+
+Clever는 k3s 단일 복제본에서 4코어, 2,800 MiB로 90초간 측정했습니다. 공개 결과는 각 4코어, 16 GiB로 300초간 측정했습니다. LiteLLM Python은 29.3%의 요청만 성공했으므로 지연 시간 배율 비교에서 제외합니다.
+
+### Clever의 두 P99 값이 다른 이유
+
+**클라이언트 추가 지연**　요청별로 모의 업스트림의 예정 시간을 뺀 뒤 게이트웨이 경유와 직접 호출 각 9,000건에서 P99를 계산합니다. 그 차이는 **32.16 − 9.76 = 22.40 ms**입니다. 클라이언트와 네트워크 변동도 이 수치에 영향을 줍니다.
+
+**게이트웨이 자체 시간**　헤더 해석 완료부터 응답 쓰기 완료까지의 시간에서 요청별로 업스트림 통신과 겹치는 구간을 빼고 백분위수를 구했습니다. P99는 **8.829 ms**, P99.9는 **32.168 ms**였습니다. 예열을 포함한 24,000건의 과금이 모두 일치했고 마지막 클라이언트 응답 후 1.81초 이내에 큐가 비워진 뒤 계속 0을 유지했습니다.
+
+<a id="llm-features"></a>
+
+### 각 테스트에서 사용한 기능
+
+`full`은 BerriAI가 벤치마크에 정의한 기능 묶음입니다. 제품별 구현에는 차이가 있습니다. Portkey의 `none` 그룹은 4개 배포에 대한 부하 분산과 재시도만 수행하고 인증, 제한, 로그를 사용하지 않았습니다. Clever의 `memory` 모드는 검증된 스냅샷으로 권한을 확인하고 프로세스 내에서 한도를 예약한 뒤 백그라운드에서 일괄 정산합니다.
+
+| 기능 | Clever | LiteLLM Rust / Python | Bifrost |
+| --- | --- | --- | --- |
+| 키와 예산 | 위임 토큰 1,000개. 호출자, 팀, 멤버 예산 | 가상 키 1,000개. 키, 사용자, 팀, 멤버 예산 | 가상 키 1,000개. 키, 팀, 고객 예산 |
+| 제한 | 호출자, 팀, 멤버, 대상별 RPM 및 TPM. 호출자당 동시 요청 1,000개 | 각 예산 단위와 배포별 RPM 및 TPM, 동적 제한과 키별 동시 요청 제한 | 키, 팀, 고객, 모델별 RPM 및 TPM. 동적 제한과 키별 동시 요청 제한 없음 |
+| 라우팅 | 모델별 대상 3개를 순환하며 최대 2회 전환. 3회 실패 시 30초 대기 | 배포 4개에 무작위 분산, 재시도 2회. 3회 실패 시 30초 대기 | 배포 4개, 재시도 2회, 대기 시간 없음 |
+| 과금과 관측 | PostgreSQL 비동기 저장, `/metrics` 수집, S3 호환 서비스로 사용량 내보내기 | PostgreSQL 지출 기록, Prometheus, S3 요청 로그 | 자체 로그 및 예산 저장소, 텔레메트리 플러그인, S3 로그 |
+| 요청 헤더 | Rust 테스트 헤더를 전송했으나 모의 업스트림의 4개 카운터가 비어 있어 동등한 처리 여부 미확인 | 전달, 제거, 지출 메타데이터 추출 및 팀 정보 추가 | 헤더 필터링과 기록. 팀 정보 미추가 |
+
+RPM과 TPM은 각각 분당 요청 수와 토큰 수입니다. 한도는 테스트 부하보다 높게 설정했습니다. Clever는 사용자 100명, 팀 10개, 모델 그룹 20개, 대상 60개를 구성했고 공개 그룹은 배포 80개를 사용했습니다. 사용량 내보내기와 요청 로그는 기록 내용이 다릅니다.
+
+[LLM CSV](results/2026-12-30/llm.csv) · [Clever d7d9d02dc](https://github.com/funky-eyes/clever/commit/d7d9d02dc38f37a7e1f0c6fb8a993c4f1418c94b) · [BerriAI sweep.csv](https://github.com/BerriAI/ai-gateway-bench/blob/44365ca99307c2fde47c7ca0aa5e17c1665dcf38/results/better-benchmarks/sweep.csv) · [BerriAI 기능 목록](https://github.com/BerriAI/ai-gateway-bench/blob/44365ca99307c2fde47c7ca0aa5e17c1665dcf38/gateways/full-features/README.md#L29-L49) · [Better Benchmarks](https://docs.litellm.ai/blog/better-benchmarks#general-benchmarks)
+
+---
 
 <a id="mcp-http1-b1-2026-12-30"></a>
 

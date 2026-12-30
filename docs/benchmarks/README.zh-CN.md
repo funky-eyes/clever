@@ -1,6 +1,79 @@
-# Clever MCP 压测汇总报告
+# Clever 网关性能报告
 
 [English](README.md) | 简体中文 | [日本語](README.ja-JP.md) | [한국어](README.ko-KR.md)
+
+**2026-12-30**　·　[MCP](#mcp-comparison)　·　[LLM](#llm-comparison)　·　[功能配置](#llm-features)　·　[Clever B1 与交叉压测](#mcp-http1-b1-2026-12-30)　·　[11 月同场对比](#java-comparison-500k)
+
+**MCP**　四并发下，Clever B1 的工具列表达到 **4,911.9 QPS**，工具调用达到 **1,995.0 QPS**，两项吞吐均高于 AISIX 和 Context Forge 的历史记录。
+
+**LLM**　100 RPS 下，经 Clever 转发的客户端 P99 比直连高 **22.40 ms**。BerriAI 公布的 LiteLLM Rust 和 Bifrost 增量分别为 0.90 和 4.40 ms。
+
+> 本次只复测 Clever MCP。MCP 竞品沿用 11 月实测，LLM 使用 12 月 30 日的 Clever 实测和 BerriAI 公开数据。环境、功能开关和测量时长有差异，数值仅适用于表中场景。
+
+<a id="mcp-comparison"></a>
+
+## MCP 吞吐与客户端延迟
+
+三组均用 HTTP/1.1 四并发闭环。`tools/list` 返回四个工具，`tools/call` 调用 Spring AI 的即时响应工具。Clever B1 是 12 月 30 日优化后的首轮，使用 Apache HttpClient。11 月 29 日的两组参照使用 Reactor Netty，预热方式和上游网络路径也有差异。
+
+![每秒成功请求数。Clever B1、AISIX、Context Forge 的 list 分别为 4,911.9、1,337.2、43.5，call 分别为 1,995.0、1,480.0、33.7。](../images/benchmarks/mcp-throughput-2026-12-30.svg)
+
+| 网关 | 方法 | 成功 / 错误 | 成功 QPS | 客户端 P99 / P99.9（ms） | 平均核数 | 平均内存（MiB） |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **Clever B1** | `list` | 500,000 / 0 | **4,911.9** | 2.435 / 7.198 | 1.558 | 1,464.4 |
+| AISIX 1.11.0 | `list` | 500,000 / 0 | 1,337.2 | 9.290 / 18.309 | 0.705 | 52.0 |
+| IBM Context Forge 1.1.1 | `list` | 49,998 / 2 | 43.5 | 421.880 / 542.067 | 1.071 | 815.0 |
+| **Clever B1** | `call` | 500,000 / 0 | **1,995.0** | 5.040 / 11.018 | 1.364 | 1,581.0 |
+| AISIX 1.11.0 | `call` | 500,000 / 0 | 1,480.0 | 7.501 / 14.717 | 0.865 | 52.9 |
+| IBM Context Forge 1.1.1 | `call` | 10,000 / 0 | 33.7 | 516.938 / 713.965 | 1.262 | 807.0 |
+
+表中延迟包含网络往返及上游等待。CPU 和内存均按容器统计，B1 采样 cgroup v2，历史数据来自 cAdvisor。AISIX 的平均内存更低，call 每核吞吐也更高（1,711 对 1,462 QPS）。Context Forge 缩短了测试窗口，list 有 2 次传输错误。
+
+[MCP CSV](results/2026-12-30/mcp.csv) · [Clever B1 与交叉压测](#mcp-http1-b1-2026-12-30) · [11 月同场对比](#java-comparison-500k) · [三方测试拓扑](#java-comparison-topology)
+
+<a id="llm-comparison"></a>
+
+## LLM 客户端增量延迟 · 100 RPS
+
+Chat 和 Messages 各约一半，约半数请求为流式。输入 1 万至 5 万 token，模拟上游等待 1 至 5 秒。图中仅列成功率 100% 的组别，表中保留所有 100 RPS 记录。
+
+![成功率 100% 的四组客户端增量 P50 与 P99。Clever 为 3.29 和 22.40 毫秒。](../images/benchmarks/llm-overhead-2026-12-30.svg)
+
+| 网关 | 测试配置 | 成功率 | 增量 P50（ms） | 增量 P99（ms） | 平均核数 | 峰值内存（MiB） |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| LiteLLM Rust | BerriAI `full` | 100% | 0.40 | 0.90 | 0.260 | 659 |
+| Bifrost 2.3.0 | BerriAI `full` | 100% | 1.20 | 4.40 | 0.840 | 5,307 |
+| Portkey 1.15.2 | 仅路由 `none` | 100% | 1.80 | 4.70 | 0.780 | 743 |
+| **Clever** | `memory` 异步计费 | 100% | 3.29 | **22.40** | 0.640 | 2,268 |
+| LiteLLM Python | BerriAI `full` | 29.3% | 56,914.80 | 173,336.20 | 3.860 | 16,076 |
+
+Clever 运行在 k3s 单副本，4 核、2,800 MiB，正式测量 90 秒。公开组每个网关为 4 核、16 GiB，测量 300 秒。LiteLLM Python 仅 29.3% 请求成功，不用它计算延迟倍数。
+
+### 为什么 Clever 有两个 P99
+
+**客户端增量**　每笔请求先扣除模拟上游的计划时长，再分别计算经过网关和直连上游的 P99。两组各 9,000 笔，差值为 **32.16 − 9.76 = 22.40 ms**。这个口径仍会受到客户端和网络抖动的影响。
+
+**网关自身**　从请求头解码完成计到响应写完，逐笔扣除与上游交换重叠的时间，再取分位数。P99 为 **8.829 ms**，P99.9 为 **32.168 ms**。该口径仅用于 Clever 内部分析。含预热共 24,000 笔均已逐笔对账，停压后 1.81 秒内观察到队列持续为零。
+
+<a id="llm-features"></a>
+
+### 每组实际启用了哪些功能
+
+`full` 是 BerriAI 为这组压测定义的功能组合，各产品实现有差异。Portkey 的 `none` 组只做四目标负载均衡和重试，未启用表中的鉴权、限流或日志。Clever 采用自己的 `memory` 模式，前台从快照校验权限并在进程内预留额度，后台批量结算。
+
+| 项目 | Clever | LiteLLM Rust / Python | Bifrost |
+| --- | --- | --- | --- |
+| 密钥与预算 | 1,000 个委托令牌。调用方、团队、团队成员预算 | 1,000 个虚拟密钥。密钥、用户、团队、成员预算 | 1,000 个虚拟密钥。密钥、团队、客户预算 |
+| 速率与并发 | 调用方、团队、成员、目标的 RPM 和 TPM。每调用方并发上限 1,000 | 各预算层级及部署的 RPM 和 TPM，动态限流和单密钥并发限制 | 密钥、团队、客户、模型的 RPM 和 TPM。未启用动态限流或单密钥并发限制 |
+| 路由 | 每模型轮询 3 个目标，最多切换 2 次。失败 3 次后冷却 30 秒 | 4 个部署随机分流，重试 2 次。失败 3 次后冷却 30 秒 | 4 个部署，重试 2 次，无冷却 |
+| 计费与观测 | 异步写 PostgreSQL、采集 `/metrics`、向 S3 兼容服务导出用量 | PostgreSQL 支出记录、Prometheus、S3 请求日志 | 自有日志存储与预算、遥测插件、S3 日志 |
+| 请求头 | 发送了相同的测试头。模拟上游四项计数为空，无法确认等效处理 | 转发、移除、提取计费元数据和注入团队信息 | 过滤和记录请求头，未注入团队信息 |
+
+RPM 和 TPM 分别为每分钟请求数和 token 数。限额高于测试负载。Clever 配置了 100 名用户、10 个团队、20 组模型和 60 个目标，公开组使用 80 个部署。用量导出与请求日志的内容和开销不同。
+
+[LLM CSV](results/2026-12-30/llm.csv) · [Clever d7d9d02dc](https://github.com/funky-eyes/clever/commit/d7d9d02dc38f37a7e1f0c6fb8a993c4f1418c94b) · [BerriAI sweep.csv](https://github.com/BerriAI/ai-gateway-bench/blob/44365ca99307c2fde47c7ca0aa5e17c1665dcf38/results/better-benchmarks/sweep.csv) · [BerriAI 功能清单](https://github.com/BerriAI/ai-gateway-bench/blob/44365ca99307c2fde47c7ca0aa5e17c1665dcf38/gateways/full-features/README.md#L29-L49) · [Better Benchmarks](https://docs.litellm.ai/blog/better-benchmarks#general-benchmarks)
+
+---
 
 <a id="mcp-http1-b1-2026-12-30"></a>
 

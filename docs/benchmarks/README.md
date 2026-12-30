@@ -1,6 +1,79 @@
-# Clever MCP benchmark report
+# Clever gateway benchmarks
 
 English | [简体中文](README.zh-CN.md) | [日本語](README.ja-JP.md) | [한국어](README.ko-KR.md)
+
+**2026-12-30**　·　[MCP](#mcp-comparison)　·　[LLM](#llm-comparison)　·　[Feature matrix](#llm-features)　·　[B1 and paired runs](#mcp-http1-b1-2026-12-30)　·　[November comparison](#java-comparison-500k)
+
+**MCP**　With four concurrent requests, Clever B1 served **4,911.9 tool lists/s** and **1,995.0 tool calls/s**. Both rates exceeded the November measurements for AISIX and Context Forge.
+
+**LLM**　At 100 RPS, Clever added **22.40 ms** at the client’s P99. BerriAI reported 0.90 ms for LiteLLM Rust and 4.40 ms for Bifrost.
+
+> Only Clever MCP was rerun. The comparison uses November MCP measurements, a separate Clever LLM run from December 30 and public BerriAI data. Environments, enabled features and sampling windows differ.
+
+<a id="mcp-comparison"></a>
+
+## MCP throughput and client latency
+
+Each HTTP/1.1 run kept four requests in flight in a closed loop. `tools/list` returned four tools. `tools/call` invoked an immediate-response Spring AI tool. Clever B1 was the first optimized run on December 30 with Apache HttpClient. The November 29 references used Reactor Netty, a different warm-up and a different network path to the upstream.
+
+![Successful list and call requests per second. Clever B1 reached 4,911.9 and 1,995.0, AISIX 1,337.2 and 1,480.0, Context Forge 43.5 and 33.7.](../images/benchmarks/mcp-throughput-2026-12-30.svg)
+
+| Gateway | Method | OK / errors | Successful QPS | Client P99 / P99.9 (ms) | Mean cores | Mean MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **Clever B1** | `list` | 500,000 / 0 | **4,911.9** | 2.435 / 7.198 | 1.558 | 1,464.4 |
+| AISIX 1.11.0 | `list` | 500,000 / 0 | 1,337.2 | 9.290 / 18.309 | 0.705 | 52.0 |
+| IBM Context Forge 1.1.1 | `list` | 49,998 / 2 | 43.5 | 421.880 / 542.067 | 1.071 | 815.0 |
+| **Clever B1** | `call` | 500,000 / 0 | **1,995.0** | 5.040 / 11.018 | 1.364 | 1,581.0 |
+| AISIX 1.11.0 | `call` | 500,000 / 0 | 1,480.0 | 7.501 / 14.717 | 0.865 | 52.9 |
+| IBM Context Forge 1.1.1 | `call` | 10,000 / 0 | 33.7 | 516.938 / 713.965 | 1.262 | 807.0 |
+
+Client timing includes network and upstream waits. CPU and memory cover the container, sampled via cgroup v2 for B1 and cAdvisor for the references. AISIX used less memory and served more calls per core (1,711 vs 1,462 QPS). Context Forge ran shorter samples and recorded two list transport errors.
+
+[MCP CSV](results/2026-12-30/mcp.csv) · [B1 and paired runs](#mcp-http1-b1-2026-12-30) · [November comparison](#java-comparison-500k) · [Test topology](#java-comparison-topology)
+
+<a id="llm-comparison"></a>
+
+## LLM client overhead at 100 RPS
+
+Chat and Messages split the workload roughly evenly. About half the requests streamed. Inputs ranged from 10,000 to 50,000 tokens with a planned 1–5 second upstream delay. The chart includes only runs with 100% success. The table includes every 100 RPS result.
+
+![P50 and P99 overhead for the four runs with 100% success. Clever measured 3.29 and 22.40 ms.](../images/benchmarks/llm-overhead-2026-12-30.svg)
+
+| Gateway | Test configuration | Success | P50 added (ms) | P99 added (ms) | Mean cores | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| LiteLLM Rust | BerriAI `full` | 100% | 0.40 | 0.90 | 0.260 | 659 |
+| Bifrost 2.3.0 | BerriAI `full` | 100% | 1.20 | 4.40 | 0.840 | 5,307 |
+| Portkey 1.15.2 | Routing only `none` | 100% | 1.80 | 4.70 | 0.780 | 743 |
+| **Clever** | `memory` · async billing | 100% | 3.29 | **22.40** | 0.640 | 2,268 |
+| LiteLLM Python | BerriAI `full` | 29.3% | 56,914.80 | 173,336.20 | 3.860 | 16,076 |
+
+Clever ran for 90 seconds on one k3s replica with 4 cores and 2,800 MiB. Each published reference ran for 300 seconds with 4 cores and 16 GiB. Only 29.3% of LiteLLM Python requests succeeded, so its latency is unsuitable for a speedup ratio.
+
+### Why Clever has two P99 values
+
+**Client overhead.** Subtract the planned mock duration from each request. Compute P99 separately for 9,000 requests through Clever and 9,000 direct requests. The difference is **32.16 − 9.76 = 22.40 ms**. Client and network jitter affect this measure.
+
+**Gateway time.** From header decode to the last response write, remove the time overlapping the upstream exchange per request, then take percentiles. This gives **8.829 ms P99** and **32.168 ms P99.9** for Clever. All 24,000 requests including warm-up reconciled. The queue stayed at zero within 1.81 seconds of the final client response.
+
+<a id="llm-features"></a>
+
+### Which features ran?
+
+`full` names BerriAI’s benchmark profile. The implementations differ by gateway. Portkey’s `none` run balanced four deployments with retries and omitted authentication, limits and logging. Clever’s `memory` mode checked access from verified snapshots and reserved quota in-process, then settled charges in background batches.
+
+| Feature | Clever | LiteLLM Rust / Python | Bifrost |
+| --- | --- | --- | --- |
+| Keys and budgets | 1,000 delegated tokens. Caller, team and member budgets | 1,000 virtual keys. Key, user, team and member budgets | 1,000 virtual keys. Key, team and customer budgets |
+| Limits | RPM and TPM per caller, team, member and target. Up to 1,000 concurrent requests per caller | RPM and TPM per budget scope and deployment, dynamic limiting and per-key concurrency | RPM and TPM per key, team, customer and model. No dynamic or per-key concurrency limit |
+| Routing | Round robin over 3 targets per model, up to 2 fallbacks. 30 s cooldown after 3 failures | Shuffle across 4 deployments, 2 retries. 30 s cooldown after 3 failures | 4 deployments, 2 retries, no cooldown |
+| Accounting and telemetry | Async PostgreSQL writes, `/metrics` and usage exports to an S3-compatible sink | PostgreSQL spend logs, Prometheus and S3 request logs | Own log and budget stores, telemetry plugin and S3 logs |
+| Request headers | Sent the Rust test headers. All four mock counters were empty, so matching hook behavior is unverified | Forward, strip, extract spend metadata and add team identity | Filter and log headers without injecting a team header |
+
+RPM and TPM limit requests and tokens per minute. Thresholds exceeded the offered load. Clever had 100 users, 10 teams, 20 model groups and 60 targets. The public runs had 80 deployments. Usage exports and request logs carry different payloads.
+
+[LLM CSV](results/2026-12-30/llm.csv) · [Clever d7d9d02dc](https://github.com/funky-eyes/clever/commit/d7d9d02dc38f37a7e1f0c6fb8a993c4f1418c94b) · [BerriAI sweep.csv](https://github.com/BerriAI/ai-gateway-bench/blob/44365ca99307c2fde47c7ca0aa5e17c1665dcf38/results/better-benchmarks/sweep.csv) · [BerriAI configuration matrix](https://github.com/BerriAI/ai-gateway-bench/blob/44365ca99307c2fde47c7ca0aa5e17c1665dcf38/gateways/full-features/README.md#L29-L49) · [Better Benchmarks](https://docs.litellm.ai/blog/better-benchmarks#general-benchmarks)
+
+---
 
 <a id="mcp-http1-b1-2026-12-30"></a>
 

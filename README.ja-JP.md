@@ -8,7 +8,7 @@ AI インフラのルーティング、保護、監視を一か所で。
 
 <a href="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml"><img alt="JVM build" src="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main"></a> <a href="LICENSE"><img alt="Apache-2.0 AND Anti-996 1.0 Draft" src="https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue"></a> <img alt="Java 25" src="https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&amp;logoColor=white"> <img alt="Netty" src="https://img.shields.io/badge/Netty-gateway-087f8c"> <img alt="MCP" src="https://img.shields.io/badge/MCP-tools-6750A4"> <img alt="A2A" src="https://img.shields.io/badge/A2A-agents-0066cc"> <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-JDBC-2e7d32">
 
-**[クイックスタート](#quick-start)** &nbsp; · &nbsp; **[ドキュメント](docs/guide/ja-JP/README.md)** &nbsp; · &nbsp; **[貢献する](CONTRIBUTING.md)**
+**[クイックスタート](#quick-start)** &nbsp; · &nbsp; **[ドキュメント](docs/guide/ja-JP/README.md)** &nbsp; · &nbsp; **[ベンチマーク](docs/benchmarks/README.ja-JP.md)** &nbsp; · &nbsp; **[貢献する](CONTRIBUTING.md)**
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
@@ -198,6 +198,11 @@ CLEVER_JVM_GC=ZGC
 - [ContextForge との互換範囲](docs/COMPATIBILITY.md) & [過去の開発アーカイブ](docs/archive/development-history.md)
 
 コントリビューター／エージェント向け制約は [AGENTS.md](AGENTS.md) を参照してください。リリース候補は**正確なコミットと実際にパッケージ化されたバイナリ**に対して検証する必要があります。ユニットテストの成功だけでは GA の宣言になりません。
+
+## ベンチマーク
+
+- [MCP の B1 測定](docs/benchmarks/README.ja-JP.md#mcp-comparison)で、Clever は `tools/list` で 4,911.9 QPS、`tools/call` で 1,995.0 QPS を記録しました。AISIX と IBM Context Forge の値は 11 月の測定結果です。
+- [LLM 測定（100 RPS）](docs/benchmarks/README.ja-JP.md#llm-comparison)でのクライアント側 P99 は、Clever 経由で直接接続時より 22.40 ms 増加しました。増加幅の公開値は LiteLLM Rust が 0.90 ms、Bifrost が 4.40 ms です。測定環境と有効な機能が異なるため、順位は付けていません。
 
 <details>
 <summary>ベンチマークの証拠と測定条件</summary>
