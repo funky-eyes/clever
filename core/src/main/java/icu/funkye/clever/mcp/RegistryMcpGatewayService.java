@@ -652,12 +652,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         }
         // The list may be expensive to construct. Never return an expired or
         // superseded catalog/identity snapshot after a refresh or revocation.
-        McpSnapshotAccess.View current = snapshotAccess.current(request);
-        if (view.snapshot() != current.snapshot() || !principal.equals(current.principal())) {
-            throw new McpServiceException(-32003, "Caller snapshot changed during request");
-        }
-        requirePermission(current.principal(), "tools.read");
-        snapshotServer(current, current.principal());
+        checkSnapshotListCompletion(request, view, "tools.read");
         return withoutAmbiguous(result, "name");
     }
 
@@ -861,7 +856,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     private void checkSnapshotListCompletion(GatewayRequest request, McpSnapshotAccess.View view, String permission)
             throws Exception {
-        McpSnapshotAccess.View current = snapshotAccess.current(request);
+        McpSnapshotAccess.View current = snapshotAccess.current(request, view);
         if (view.snapshot() != current.snapshot() || !view.principal().equals(current.principal())) {
             throw new McpServiceException(-32003, "Caller snapshot changed during request");
         }

@@ -6,6 +6,7 @@ import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.servers.ServerStore;
+import icu.funkye.clever.snapshot.ProductionSnapshotSettings.Delegation;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -113,6 +114,16 @@ public final class AuthService {
     public McpAuthentication authenticateMcpSnapshot(
             GatewayRequest request, DataPlaneAuthenticationSnapshot snapshot, VerifiedLocalToken verified)
             throws AuthenticationException {
+        return authenticateMcpSnapshot(request, snapshot, verified, Delegation.DATABASE);
+    }
+
+    /** Only verified MCP routes may resolve delegation entirely from their bounded generation. */
+    public McpAuthentication authenticateMcpSnapshot(
+            GatewayRequest request,
+            DataPlaneAuthenticationSnapshot snapshot,
+            VerifiedLocalToken verified,
+            Delegation delegation)
+            throws AuthenticationException {
         java.util.Objects.requireNonNull(snapshot, "snapshot");
         String authorization = request.header("authorization");
         String workloadAuthorization = request.header(WORKLOAD_AUTHORIZATION_HEADER);
@@ -124,7 +135,7 @@ public final class AuthService {
             return new McpAuthentication(Principal.anonymous(), null);
         }
         String raw = requireBearer(authorization);
-        McpAuthentication authentication = authenticateSnapshotPrimary(raw, snapshot, verified);
+        McpAuthentication authentication = authenticateSnapshotPrimary(raw, snapshot, verified, delegation);
         Principal primary = authentication.principal();
         if (workloadAuthorization == null || workloadAuthorization.isBlank()) return authentication;
         if (primary.workloadIdentity() != null) {
@@ -141,7 +152,7 @@ public final class AuthService {
     }
 
     private McpAuthentication authenticateSnapshotPrimary(
-            String raw, DataPlaneAuthenticationSnapshot snapshot, VerifiedLocalToken verified)
+            String raw, DataPlaneAuthenticationSnapshot snapshot, VerifiedLocalToken verified, Delegation delegation)
             throws AuthenticationException {
         if (bootstrapToken.isPresent() && constantTime(raw, bootstrapToken.orElseThrow())) {
             return new McpAuthentication(Principal.bootstrap(), null);
@@ -176,7 +187,11 @@ public final class AuthService {
         long now = Instant.now().getEpochSecond();
         jwt.requireCurrentLifetime(verified.claims, now);
         Principal principal = snapshot.authenticate(verified.claims, now, bootstrapToken.isPresent());
-        if ("api".equals(verified.claims.tokenUse()) && !"bootstrap".equals(verified.claims.subject())) {
+        // Snapshot authentication validates the token, owner, membership and grants on every check.
+        // Only the live mode additionally compares them against the current primary.
+        if (delegation != Delegation.MEMORY
+                && "api".equals(verified.claims.tokenUse())
+                && !"bootstrap".equals(verified.claims.subject())) {
             ApiTokenRecord fromSnapshot = snapshot.apiToken(verified.claims, now, bootstrapToken.isPresent());
             ApiTokenValidation.requireSameApiToken(fromSnapshot, requireActiveApiToken(verified.claims));
         }

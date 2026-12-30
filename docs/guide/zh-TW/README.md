@@ -16,18 +16,20 @@ MCP、LLM、檔案、工作、影片、治理和影子快照的預設重新整�
 
 使用者委派的 API Token 讓程式在使用者授權的範圍內呼叫模型。例如，團隊指令碼可以使用成員建立的權杖，無須該成員保持登入。如果這名成員失去呼叫權限，閘道在偵測到變更後會拒絕該權杖。
 
-LLM 資料平面預設使用[快照授權](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode)，適用於使用者委派的 API Token 和對應到這些權杖的 OIDC 呼叫端。在 `database` 模式下或 LLM 資料平面以外，閘道每次都會即時驗證資料庫中的權杖、帳戶狀態、團隊成員資格與角色授權。需要即時驗證時，若無法存取授權儲存區，閘道會在派送前傳回 HTTP 503。已送出的請求無法撤回。Bootstrap 身分的 API Token 仍須設定有效的 bootstrap 信任錨。
+啟用快照時，符合條件的 MCP 請求預設使用 `CLEVER_MCP_AUTHORIZATION_MODE=memory`。各執行個體使用自己的已驗證快照檢查使用者委派的 API Token、帳戶、團隊成員資格和角色。各執行個體成功更新到包含變更的快照後，撤銷權限才會生效，資料庫故障期間可能延遲。需要沿用即時驗證時，請設定 `CLEVER_MCP_AUTHORIZATION_MODE=database`。明確指定 `memory` 時，啟動時必須支援並啟用快照。
+
+LLM 資料平面預設使用[快照授權](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode)，適用於使用者委派的 API Token 和對應到這些權杖的 OIDC 呼叫端。對於管理介面、直接 A2A 呼叫、傳統 MCP 路徑及使用 `database` 模式的資料平面，閘道每次都會即時驗證資料庫中的權杖、帳戶狀態、團隊成員資格與角色授權。需要即時驗證時，若無法存取授權儲存區，閘道會在派送前傳回 HTTP 503。已送出的請求無法撤回。Bootstrap 身分的 API Token 仍須設定有效的 bootstrap 信任錨。
 
 本機 `prompts/get` 與 `resources/read` 在本機雜湊符合規範且唯一、驗證與政策受支援時可使用快照。存在聯邦紀錄時，還要求所有聯邦雜湊符合規範；資源讀取還要求已安裝外掛全域停用，且完整驗證後的目標雜湊不與聯邦紀錄衝突；有歧義或不支援的請求仍走既有資料庫路徑。
 
 
-對符合條件的本機請求，已映射且啟用、沒有相符待處理邀請的 OIDC 使用者可使用同一快照進行驗證、授權、資源讀取及插件政策處理。首次開通及兌換邀請仍使用資料庫路徑；人類委派 API Token 仍須即時查詢資料庫。OIDC 簽章金鑰探索或更新仍可能連線身分提供者。
+對符合條件的本機請求，已映射且啟用、沒有相符待處理邀請的 OIDC 使用者可使用同一快照進行驗證、授權、資源讀取及插件政策處理。首次開通及兌換邀請仍使用資料庫路徑。OIDC 簽章金鑰探索或更新仍可能連線身分提供者。
 
 完整驗證通過、沒有 `Mcp-Method` 標頭或使用擴充標頭的擴充通知，在外掛未安裝或全域停用、驗證與政策受支援且未選擇 Direct Proxy 時可使用驗證快照。其他通知維持既有路徑；`notifications/initialized` 仍不受支援。 未安裝 HTTP 前置或後置鉤子時，受支援的通知也可在全域 MCP 外掛啟用時使用已驗證的正式快照，並依所選代次執行 MCP 前置鉤子。在整個外掛鏈執行前後檢查代次和呼叫者，不在各個鉤子之間檢查；觀察到代次變更或撤權時拒絕請求，不會重放鉤子。
 
 符合條件的本機 Prompt/Resource 讀取在外掛啟用時也使用同一快照執行 HTTP、MCP 和資源或 Prompt 鉤子。鉤子執行期間觀察到快照代次變更會拒絕請求，不重放鉤子；外掛自身的外部存取不受此保證。已驗證擴充通知仍有個別的快照條件，其他路徑仍可能同步存取資料庫。
 
-符合條件的根路徑與虛擬伺服器目錄 Tool `tools/list`、`tools/call` 使用同一代呼叫者與 HTTP 外掛政策，亦適用已驗證且已對應的 OIDC 使用者。Tool 處理開始後代次若變更，關聯請求 ID 的 MCP 錯誤包含 `outcome: unknown` 和 `retryable: false`，客戶端不要自動重送。不支援的政策固定使用完整資料庫路徑，人類委派 API Token 仍須即時授權；OIDC 首次建立帳號、邀請兌現與 Task 持久化維持既有資料庫路徑。
+符合條件的根路徑與虛擬伺服器目錄 Tool `tools/list`、`tools/call` 使用同一代呼叫者與 HTTP 外掛政策，亦適用已驗證且已對應的 OIDC 使用者。Tool 處理開始後代次若變更，關聯請求 ID 的 MCP 錯誤包含 `outcome: unknown` 和 `retryable: false`，客戶端不要自動重送。不支援的政策固定使用完整資料庫路徑。OIDC 首次建立帳號、邀請兌現與 Task 持久化維持既有資料庫路徑。
 
 使用正式 MCP 快照的 gRPC Tool 清單和呼叫會從記憶體讀取服務註冊與 Reflection 結果。gRPC 管理 API、工具預覽和舊版 MCP 的 gRPC 路徑仍在收到請求時查詢資料庫。已運行的執行個體上，符合條件的直接 A2A 呼叫適用相同的中斷續用期限，並在派送前依目前快照重新檢查呼叫者和 Agent。快照缺失或逾期時回傳 HTTP 503。舊版 A2A 路徑和程序啟動仍需要資料庫連線。[各路徑在資料庫中斷時的行為](../../CONFIGURATION.md#database-outage-behavior-by-route)
 
@@ -153,7 +155,7 @@ OIDC 簽章金鑰及探索位址預設快取 600 秒，可用 `CLEVER_OIDC_JWKS_
 
 Direct Proxy 的 `tools/call` 會套用 Tool 前置外掛，並在轉送前驗證外掛處理後的參數；完成結果與 Task 結果會套用 Tool 後置外掛。多輪互動權杖仍綁定用戶端原始參數。
 
-符合快照條件時，根路徑 Direct Proxy 的開放上游 `tools/list` 和 `tools/call` 使用記憶體快照；停用依使用者覆寫憑證時，靜態 Bearer 和 API Key 上游也可使用快照。撤權與設定變更適用上述正式快照的正常有效期和故障續用規則。超過適用期限後拒絕請求。已送出的請求無法撤回。啟用 Tasks 或 MRTR 後，符合條件的 `tools/list` 仍可使用快照；`tools/call`、任務和互動續傳仍使用既有路徑。OAuth `client_credentials`、`authorization_code` 和以 `inbound_user_jwt` 或 `user_oauth_token` 為主體的 `token-exchange` 符合條件。使用者權杖適用上述獨立快取與故障、撤銷界限，使用者權杖的快取與故障規則獨立於正式快照故障期限；Vault 憑證查詢仍可能產生網路請求。 根路徑符合條件的 `tools/list` 和 `tools/call` 使用同一 HTTP 外掛策略快照，已驗證且已對應的 OIDC 使用者也適用。Tool 處理開始後快照若變更，回傳關聯請求 ID 並含 `outcome: unknown`、`retryable: false` 的 MCP 錯誤，客戶端不要自動重送。其他 Direct Proxy HTTP 路徑仍可能同步讀取資料庫。人類委派的 API Token 仍需即時資料庫驗證；OIDC 首次建立帳號與邀請兌現仍使用既有資料庫路徑。
+符合快照條件時，根路徑 Direct Proxy 的開放上游 `tools/list` 和 `tools/call` 使用記憶體快照；停用依使用者覆寫憑證時，靜態 Bearer 和 API Key 上游也可使用快照。撤權與設定變更適用上述正式快照的正常有效期和故障續用規則。超過適用期限後拒絕請求。已送出的請求無法撤回。啟用 Tasks 或 MRTR 後，符合條件的 `tools/list` 仍可使用快照；`tools/call`、任務和互動續傳仍使用既有路徑。OAuth `client_credentials`、`authorization_code` 和以 `inbound_user_jwt` 或 `user_oauth_token` 為主體的 `token-exchange` 符合條件。使用者權杖適用上述獨立快取與故障、撤銷界限，使用者權杖的快取與故障規則獨立於正式快照故障期限；Vault 憑證查詢仍可能產生網路請求。 根路徑符合條件的 `tools/list` 和 `tools/call` 使用同一 HTTP 外掛策略快照，已驗證且已對應的 OIDC 使用者也適用。Tool 處理開始後快照若變更，回傳關聯請求 ID 並含 `outcome: unknown`、`retryable: false` 的 MCP 錯誤，客戶端不要自動重送。其他 Direct Proxy HTTP 路徑仍可能同步讀取資料庫。符合條件的使用者委派 API Token 遵循 MCP 授權設定。OIDC 首次建立帳號與邀請兌現仍使用既有資料庫路徑。
 
 根路徑 `/mcp` 的 Direct Proxy `input_required` **預設停用**。僅在使用持久化 JDBC、已設定 `CLEVER_ENCRYPTION_KEY`，且明確開啟 `CLEVER_DIRECT_PROXY_ENABLED=true` 與 `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true` 時啟用。非同步 Tasks 使用獨立開關。上游續傳狀態在資料庫中加密保存，客戶端只取得有效期限兩分鐘的一次性本機不透明權杖；每輪互動核發新權杖，並綁定原始 Tool 參數、身分、Gateway 版本與請求方法。領取權杖後若遇上游失敗或 OAuth 401，**不會自動重試**，請重新啟動 Tool 互動。上游未同時提供非空的 `requestState` 與 `inputRequests` 時將拒絕續傳。本功能不適用於 Virtual Server 或 AppBridge 路由。
 

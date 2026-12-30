@@ -18,6 +18,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class SnapshotMcpRouterTest {
     @Test
+    void rejectsAmbiguousMcpAuthorityModes() {
+        assertThatThrownBy(() -> ProductionSnapshotSettings.from(Map.of("CLEVER_MCP_AUTHORIZATION_MODE", "local")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> ProductionSnapshotSettings.from(
+                        Map.of("CLEVER_MCP_AUTHORIZATION_MODE", "memory", "CLEVER_SNAPSHOT_ENABLED", "false")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void extensionNotificationClassificationRequiresTheFullProtocolValidator() {
         var headers = Map.of(
                 "Content-Type", List.of("application/json"), "Accept", List.of("application/json, text/event-stream"));
@@ -104,10 +113,24 @@ class SnapshotMcpRouterTest {
         var defaults = ProductionSnapshotSettings.from(Map.of());
         assertThat(defaults.enabled()).isTrue();
         assertThat(defaults.explicit()).isFalse();
+        assertThat(defaults.delegation()).isEqualTo(ProductionSnapshotSettings.Delegation.MEMORY);
+        var memory = ProductionSnapshotSettings.from(Map.of(ProductionSnapshotSettings.AUTHORIZATION_MODE, "memory"));
+        assertThat(memory.explicit()).isTrue();
+        assertThat(memory.delegation()).isEqualTo(ProductionSnapshotSettings.Delegation.MEMORY);
+        var live = ProductionSnapshotSettings.from(Map.of(ProductionSnapshotSettings.AUTHORIZATION_MODE, "database"));
+        assertThat(live.delegation()).isEqualTo(ProductionSnapshotSettings.Delegation.DATABASE);
+        assertThat(new ProductionSnapshotSettings(
+                        live.enabled(),
+                        live.explicit(),
+                        live.maxStaleness(),
+                        live.refreshInterval(),
+                        live.outageMaxAge()))
+                .isEqualTo(live);
         assertThat(defaults.maxStaleness().toMillis()).isEqualTo(5000);
         var selected = ProductionSnapshotSettings.from(
                 Map.of("CLEVER_SNAPSHOT_ENABLED", "false", "CLEVER_SNAPSHOT_MAX_STALENESS_MS", "2000"));
         assertThat(selected.enabled()).isFalse();
+        assertThat(selected.delegation()).isEqualTo(ProductionSnapshotSettings.Delegation.DATABASE);
         assertThat(selected.explicit()).isTrue();
         assertThat(selected.maxStaleness().toMillis()).isEqualTo(2000);
         assertThat(selected.refreshInterval().toMillis()).isEqualTo(500);

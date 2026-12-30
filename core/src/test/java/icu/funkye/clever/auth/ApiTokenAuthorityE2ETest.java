@@ -4,12 +4,14 @@ import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcAuthenticationSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.RouteMatch;
 import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.snapshot.ProductionSnapshotSettings.Delegation;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -33,6 +35,52 @@ class ApiTokenAuthorityE2ETest {
     private static final ObjectMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
     private static final String JWT_SECRET = "api-token-current-authority-e2e-secret-123456";
+
+    @Test
+    void memoryRevalidatesDelegationAgainstEachPublishedGeneration() throws Exception {
+        Fixture f = fixture();
+        var owner = f.identities().createUser("memory-owner", null, null, "unused-hash", false, List.of());
+        var team = f.identities().createTeam("memory-team", null, null, List.of());
+        f.identities().addTeamMembers(team.id(), List.of(new MemberSeed(owner.id(), "developer")));
+        var token = f.issue(owner, "team", Set.of("tools.create"), Set.of(team.id()), false);
+        var request = bearer(token);
+        var loader = new JdbcAuthenticationSnapshotLoader(f.dataSource());
+        var first = loader.load();
+        var replica = loader.load();
+        var verified = f.auth()
+                .authenticateMcpSnapshot(request, first, null, Delegation.MEMORY)
+                .verified();
+        assertThat(f.identities().removeTeamMember(team.id(), owner.id())).isTrue();
+        assertThatThrownBy(() -> f.auth().authenticate(request)).isInstanceOf(AuthenticationException.class);
+        assertThatThrownBy(() -> f.auth().authenticateMcpSnapshot(request, first, verified, Delegation.DATABASE))
+                .isInstanceOf(AuthenticationException.class);
+        var removed = loader.load();
+        assertThatThrownBy(() -> f.auth().authenticateMcpSnapshot(request, removed, verified, Delegation.MEMORY))
+                .isInstanceOf(AuthenticationException.class);
+        assertThat(f.auth()
+                        .authenticateMcpSnapshot(request, replica, verified, Delegation.MEMORY)
+                        .principal()
+                        .hasPermission("tools.create", team.id()))
+                .isTrue();
+        f.identities().addTeamMembers(team.id(), List.of(new MemberSeed(owner.id(), "viewer")));
+        var downgraded = loader.load();
+        assertThatThrownBy(() -> f.auth().authenticateMcpSnapshot(request, downgraded, verified, Delegation.MEMORY))
+                .isInstanceOf(AuthenticationException.class)
+                .hasMessageContaining("permissions");
+        var reader = bearer(f.issue(owner, "read", Set.of("tools.read"), Set.of(team.id()), false));
+        var active = loader.load();
+        var read = f.auth().authenticateMcpSnapshot(reader, active, verified, Delegation.MEMORY);
+        assertThat(read.verified()).isNotSameAs(verified);
+        assertThat(read.principal().hasPermission("tools.create", team.id())).isFalse();
+        try (var connection = f.dataSource().getConnection();
+                var statement = connection.prepareStatement("UPDATE clever_user SET enabled=FALSE WHERE id=?")) {
+            statement.setString(1, owner.id());
+            assertThat(statement.executeUpdate()).isEqualTo(1);
+        }
+        var disabled = loader.load();
+        assertThatThrownBy(() -> f.auth().authenticateMcpSnapshot(reader, disabled, read.verified(), Delegation.MEMORY))
+                .isInstanceOf(AuthenticationException.class);
+    }
 
     @Test
     void revokedMembershipAndDowngradedRoleInvalidateAlreadyIssuedTeamToken() throws Exception {

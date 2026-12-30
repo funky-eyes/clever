@@ -138,6 +138,22 @@ An explicit `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` must be a positive integer no 
 the maximum age. If you set a maximum age below five seconds and omit the interval, the
 interval stays at one quarter of that age.
 
+**MCP authorization upgrade.** With supported snapshots enabled, eligible MCP requests now
+default to `CLEVER_MCP_AUTHORIZATION_MODE=memory` (property `clever.mcp.authorization.mode`).
+For the previous synchronous owner and grant checks, set `database` before upgrading.
+Set the same value on all replicas. With snapshots disabled, the default is `database`.
+Explicit `memory` requires enabled snapshots and a verified store domain at startup.
+Unknown modes fail startup.
+
+In `memory`, a human-delegated API token alone no longer forces a JDBC route. On eligible
+root, Virtual Server and Direct Proxy paths the gateway verifies the credential and checks
+token state, owner, membership and grants against the selected generation. The gateway
+rechecks lifetime and the current generation at authorization boundaries. Each replica
+observes revocations on its next successful refresh that includes the change. During a
+database outage, that delay can extend to the outage limit below. Use `database` if
+revocation must be visible before the next refresh. This setting is independent of LLM
+accounting and does not change management or direct A2A authorization.
+
 The first load starts immediately. The scheduler caps the delay after each load to leave
 room for the next read before expiry. With the defaults it reserves twice the last load
 time, at least 100 ms and at most 2.5 seconds. A slow read leaves a minimum retry delay
@@ -192,7 +208,7 @@ combines caller, policy and routing state. Changes take effect when a replica ob
 generation. Until then, revoked access may still work within the normal age limit (default 5 seconds)
 or the outage limit (default 1 hour from the start of the last successful load).
 `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS=0` disables the extension and keeps the normal limit.
-Management, MCP and A2A authorization remain unchanged.
+The LLM setting has no effect on management, MCP or A2A authorization.
 
 JDBC is still required at startup, for refresh and for billing delivery. An optional usage journal
 synchronizes records to local disk. Shared caches, OIDC discovery and JWKS refresh, integrations
@@ -200,9 +216,9 @@ and upstream calls can still perform I/O. See [deployment and recovery](llm-repl
 
 #### Database outage behavior by route
 
-Except for the LLM data plane in `memory` mode, human-delegated API Tokens require a live
-database check of the token, owner, team membership and roles on every request. This also applies
-to OIDC LLM calls bound to a human-owned token in `database` mode. If a required live check
+Management, direct A2A, legacy MCP routes and each data plane in `database` mode require
+live checks of human-delegated tokens, owners, team membership and roles. This includes
+OIDC LLM calls bound to a human-owned token in `database` mode. If a required live check
 cannot reach the database, the gateway returns HTTP 503 before dispatch. Already-sent requests cannot
 be recalled. Bootstrap-subject tokens still require the configured bootstrap trust anchor.
 The outage continuation described below applies only when the caller and route are eligible.

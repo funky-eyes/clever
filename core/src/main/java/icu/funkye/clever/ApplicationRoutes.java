@@ -128,6 +128,7 @@ import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.servers.VirtualServerMcpHandler;
 import icu.funkye.clever.snapshot.BoundedSnapshot;
 import icu.funkye.clever.snapshot.ProductionSnapshotSettings;
+import icu.funkye.clever.snapshot.ProductionSnapshotSettings.Delegation;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.subscriptions.SubscriptionService;
 import icu.funkye.clever.tasks.TaskStore;
@@ -196,6 +197,27 @@ final class ApplicationRoutes {
             DirectProxySettings directProxySettings,
             SecurityAuditService securityAudit)
             throws Exception {
+        return create(
+                core,
+                identity,
+                gateway,
+                plugins,
+                lifecycle,
+                directProxySettings,
+                securityAudit,
+                ProductionSnapshotSettings.fromSystem());
+    }
+
+    static Routes create(
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway,
+            ApplicationComponents.Plugins plugins,
+            ApplicationLifecycle lifecycle,
+            DirectProxySettings directProxySettings,
+            SecurityAuditService securityAudit,
+            ProductionSnapshotSettings mcpSettings)
+            throws Exception {
         CleverConfig config = core.config();
         SecretCipher secretCipher = core.secretCipher();
         PlatformRuntimeMetrics platformMetrics = core.platformMetrics();
@@ -235,7 +257,7 @@ final class ApplicationRoutes {
                 : lifecycle.own(
                         ApplicationLifecycle.Resource.DIRECT_PROXY_CLEANUP,
                         new DirectProxyMrtrCleanupService(directMrtrStore));
-        ProductionSnapshot productionSnapshot = openProductionSnapshot(core, auth, lifecycle);
+        ProductionSnapshot productionSnapshot = openProductionSnapshot(core, auth, lifecycle, mcpSettings);
         McpSnapshotAccess snapshotAccess =
                 productionSnapshot == null ? null : SnapshotMcpRouter.bindPromptView(productionSnapshot.access());
         Router router = new Router(
@@ -403,9 +425,9 @@ final class ApplicationRoutes {
                 }
                 if (id == null) return false;
                 var generation = productionSnapshot.snapshot().get();
-                // Human-delegated API tokens require the durable per-request owner and grant fence.
-                // This applies to the newly eligible listing path; other credentials may use snapshots.
-                if (directProxySettings.tasksEnabled() || directProxySettings.mrtrEnabled()) {
+                // The Task/MRTR exception above only admits listings. Preserve the live route in database mode.
+                if (mcpSettings.delegation() == Delegation.DATABASE
+                        && (directProxySettings.tasksEnabled() || directProxySettings.mrtrEnabled())) {
                     try {
                         if (snapshotAccess.current(request).principal().credentialType()
                                 == icu.funkye.clever.auth.CredentialType.API_TOKEN) return false;
@@ -508,7 +530,7 @@ final class ApplicationRoutes {
                     ignored -> false,
                     ignored -> false,
                     notificationSafe);
-            ProductionSnapshot listSnapshot = openResourceListSnapshot(core, auth, lifecycle);
+            ProductionSnapshot listSnapshot = openResourceListSnapshot(core, auth, lifecycle, mcpSettings);
             McpSnapshotAccess listAccess = SnapshotMcpRouter.bindPromptView(listSnapshot.access());
             GatewayHandler rootList = new McpGatewayHandler(
                     new AuditedMcpGatewayService(
@@ -737,9 +759,9 @@ final class ApplicationRoutes {
                     } catch (Exception unavailable) {
                         throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
                     }
-                    // Human delegation requires a durable owner/grant recheck. The verified bootstrap
-                    // subject instead uses the snapshot token and still requires its configured trust anchor.
-                    if (caller.principal().credentialType() == icu.funkye.clever.auth.CredentialType.API_TOKEN
+                    // Keep HTTP hooks and business dispatch on the same authorization path.
+                    if (mcpSettings.delegation() == Delegation.DATABASE
+                            && caller.principal().credentialType() == icu.funkye.clever.auth.CredentialType.API_TOKEN
                             && !"bootstrap".equals(caller.principal().subject()))
                         return new Router.McpHttpSelection(null, Router.McpMessageKind.DIRECT_LEGACY);
                     if (caller.snapshot() != generation
@@ -1005,7 +1027,7 @@ final class ApplicationRoutes {
         }
         McpSnapshotAccess invocationSnapshots = productionSnapshot == null
                 ? null
-                : authenticateAgainstSnapshot(auth, productionSnapshot.snapshot(), true);
+                : authenticateAgainstSnapshot(auth, productionSnapshot.snapshot(), true, Delegation.DATABASE);
         GrpcReflectionService grpcReflection = registerManagement(
                 router, core, identity, gateway, plugins, invocationSnapshots, managementLlmCallers, securityAudit);
         registerConfiguration(router, core, identity, gateway, grpcReflection);
@@ -1036,13 +1058,17 @@ final class ApplicationRoutes {
     }
 
     private static ProductionSnapshot openResourceListSnapshot(
-            ApplicationComponents.Core core, AuthService auth, ApplicationLifecycle lifecycle) throws Exception {
-        var settings = ProductionSnapshotSettings.fromSystem();
+            ApplicationComponents.Core core,
+            AuthService auth,
+            ApplicationLifecycle lifecycle,
+            ProductionSnapshotSettings settings)
+            throws Exception {
         var loader = JdbcCompositeSnapshotLoader.forVerifiedResourcePromptLists(
                 core.stores(), core.secretCipher(), auth.oidcConfigured());
         var snapshot = startProductionSnapshot(
                 lifecycle, ApplicationLifecycle.Resource.RESOURCE_LIST_SNAPSHOT, loader, settings);
-        return new ProductionSnapshot(authenticateAgainstSnapshot(auth, snapshot, true), snapshot);
+        return new ProductionSnapshot(
+                authenticateAgainstSnapshot(auth, snapshot, true, settings.delegation()), snapshot);
     }
 
     static ProductionSnapshot openProductionSnapshot(
@@ -1088,13 +1114,15 @@ final class ApplicationRoutes {
                         governanceCapabilities);
         var snapshot =
                 startProductionSnapshot(lifecycle, ApplicationLifecycle.Resource.PRODUCTION_SNAPSHOT, loader, settings);
-        return new ProductionSnapshot(authenticateAgainstSnapshot(auth, snapshot, false), snapshot);
+        return new ProductionSnapshot(
+                authenticateAgainstSnapshot(auth, snapshot, false, settings.delegation()), snapshot);
     }
 
     private static McpSnapshotAccess authenticateAgainstSnapshot(
             AuthService auth,
             BoundedSnapshot<JdbcCompositeSnapshotLoader.Snapshot> snapshot,
-            boolean recheckAfterAuth) {
+            boolean recheckAfterAuth,
+            Delegation delegation) {
         return new McpSnapshotAccess() {
             @Override
             public View current(icu.funkye.clever.routing.GatewayRequest request) throws Exception {
@@ -1107,7 +1135,10 @@ final class ApplicationRoutes {
                 AuthService.McpAuthentication authentication;
                 try {
                     authentication = auth.authenticateMcpSnapshot(
-                            request, current.authentication(), previous == null ? null : previous.verified());
+                            request,
+                            current.authentication(),
+                            previous == null ? null : previous.verified(),
+                            delegation);
                 } catch (icu.funkye.clever.auth.AuthenticationException failure) {
                     // Verification may have waited on JWKS even when it rejected the token.
                     // Never turn a changed or expired generation into an authentication fallback.

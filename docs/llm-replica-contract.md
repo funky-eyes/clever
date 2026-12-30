@@ -24,7 +24,7 @@ Use matching versions, migrations, policy settings, clocks, JWT signing keys, cr
 
 ### Snapshot authorization in memory mode
 
-The default `memory` mode checks human delegation in the same verified LLM snapshot as routing and model grants. This applies only to local API-token JWTs and OIDC callers mapped to those tokens on the LLM data plane. Signature and expiry checks still apply. The gateway rechecks access against the current generation before dispatch. In `database` mode, the gateway also rechecks the token, owner, membership and roles against JDBC. Management, MCP and A2A keep their existing checks.
+The default `memory` mode checks human delegation in the same verified LLM snapshot as routing and model grants. This applies only to local API-token JWTs and OIDC callers mapped to those tokens on the LLM data plane. Signature and expiry checks still apply. The gateway rechecks access against the current generation before dispatch. In `database` mode, the gateway also rechecks the token, owner, membership and roles against JDBC. The LLM setting does not control management, direct A2A or [MCP authorization](CONFIGURATION.md#mcp-request-snapshots).
 
 Allow for the [snapshot refresh window](CONFIGURATION.md#llm-accounting-and-caller-authorization). A revocation may go unseen until a replica refreshes or the snapshot expires. Normal maximum age defaults to 5 seconds (`CLEVER_SNAPSHOT_MAX_STALENESS_MS`). During a qualifying JDBC outage the default maximum age is 1 hour from the start of the last successful load. Set `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS=0` to disable the extension. Missing or expired snapshots stop dispatch. Previously sent requests cannot be recalled.
 

@@ -23,6 +23,7 @@ import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.server.NettyHttp1TestServer;
 import icu.funkye.clever.servers.ServerRecord;
+import icu.funkye.clever.snapshot.ProductionSnapshotSettings;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -60,6 +61,283 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ApplicationRoutesSnapshotTest {
     private static final ObjectMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
+
+    // Several generation-change probes need a fresh publication within four seconds,
+    // or three distinct commits within eight. Use their original 1.25 s cadence
+    // independently of production defaults and keep the normal freshness limit.
+    private static ProductionSnapshotSettings probeSettings(String mode) {
+        return ProductionSnapshotSettings.from(Map.of(
+                icu.funkye.clever.snapshot.ShadowSnapshotSettings.REFRESH_INTERVAL,
+                "1250",
+                ProductionSnapshotSettings.AUTHORIZATION_MODE,
+                mode));
+    }
+
+    private static ApplicationRoutes.Routes refreshProbeRoutes(
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway,
+            ApplicationComponents.Plugins plugins,
+            ApplicationLifecycle lifecycle)
+            throws Exception {
+        return ApplicationRoutes.create(
+                core,
+                identity,
+                gateway,
+                plugins,
+                lifecycle,
+                DirectProxySettings.fromSystem(),
+                SecurityAuditService.fromSystem(gateway.dataPlaneAudit()),
+                probeSettings("memory"));
+    }
+
+    // These fixtures deliberately exercise immediate delegation revocation and JDBC failure signals.
+    private static ApplicationRoutes.Routes liveDelegationRoutes(
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway,
+            ApplicationComponents.Plugins plugins,
+            ApplicationLifecycle lifecycle,
+            DirectProxySettings direct)
+            throws Exception {
+        return ApplicationRoutes.create(
+                core,
+                identity,
+                gateway,
+                plugins,
+                lifecycle,
+                direct,
+                SecurityAuditService.fromSystem(gateway.dataPlaneAudit()),
+                probeSettings("database"));
+    }
+
+    @Test
+    void memoryModeUsesNoForegroundSqlForDelegatedToolsAndObservesRevocation() throws Exception {
+        var driver = new ProbeDriver(
+                "jdbc:h2:mem:mcp-memory-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        DriverManager.registerDriver(driver);
+        var calls = new AtomicInteger();
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/mcp", exchange -> {
+            try (exchange) {
+                calls.incrementAndGet();
+                var request = JSON.readTree(exchange.getRequestBody());
+                var response = JSON.createObjectNode().put("jsonrpc", "2.0");
+                response.set("id", request.get("id"));
+                var result = response.putObject("result").put("resultType", "complete");
+                if (request.path("method").asText().equals("tools/list")) {
+                    result.put("ttlMs", 0)
+                            .put("cacheScope", "private")
+                            .putArray("tools")
+                            .addObject()
+                            .put("name", "remote")
+                            .putObject("inputSchema")
+                            .put("type", "object");
+                } else {
+                    result.putArray("content").addObject().put("type", "text").put("text", "memory-ok");
+                }
+                byte[] body = JSON.writeValueAsBytes(response);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        upstream.start();
+        try (var lifecycle = new ApplicationLifecycle()) {
+            var core = ApplicationComponents.openCore(lifecycle, config("jdbc:clever-probe:" + driver.rawUrl));
+            var identity = ApplicationComponents.openIdentity(core, lifecycle);
+            var owner = identity.identities().createUser("memory-owner", null, null, "hash", true, List.of());
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    UUID.randomUUID().toString(),
+                    owner.id(),
+                    "delegated",
+                    Set.of("tools.read", "tools.execute", "servers.use", "resources.read", "prompts.read"),
+                    Set.of(),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            identity.tokenStore().create(token);
+            String bearer = identity.jwt().issueApiToken(token);
+            var restricted = new ApiTokenRecord(
+                    UUID.randomUUID().toString(),
+                    owner.id(),
+                    "read-only",
+                    Set.of("tools.read", "servers.use"),
+                    Set.of(),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            identity.tokenStore().create(restricted);
+            var readOnly = identity.jwt().issueApiToken(restricted);
+            var gatewayRecord = new GatewayRecord(
+                    "mem-g",
+                    "mem-gateway",
+                    "http://127.0.0.1:" + upstream.getAddress().getPort() + "/mcp",
+                    "streamable-http",
+                    "open",
+                    null,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Map.of(),
+                    List.of(),
+                    1L,
+                    1L,
+                    2L,
+                    1,
+                    0,
+                    0);
+            var tool = new ToolRecord(
+                    "mem-t",
+                    gatewayRecord.id(),
+                    "echo",
+                    null,
+                    JSON.createObjectNode().put("type", "object"),
+                    null,
+                    null,
+                    null,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    1L,
+                    1L,
+                    3L);
+            core.store().createGateway(gatewayRecord);
+            core.store()
+                    .createGateway(new GatewayRecord(
+                            "mem-direct",
+                            "direct-gateway",
+                            gatewayRecord.url(),
+                            "streamable-http",
+                            "open",
+                            null,
+                            true,
+                            Visibility.PUBLIC,
+                            null,
+                            null,
+                            Map.of(),
+                            List.of(),
+                            1L,
+                            1L,
+                            1L,
+                            0,
+                            0,
+                            0,
+                            icu.funkye.clever.registry.GatewayMode.DIRECT_PROXY));
+            var resource = new icu.funkye.clever.registry.ResourceRecord(
+                    "mem-r",
+                    gatewayRecord.id(),
+                    "test://mem",
+                    "mem",
+                    null,
+                    "text/plain",
+                    null,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    1L,
+                    1L,
+                    1L);
+            var prompt = new icu.funkye.clever.registry.PromptRecord(
+                    "mem-p",
+                    gatewayRecord.id(),
+                    "mem-prompt",
+                    null,
+                    JSON.createArrayNode(),
+                    null,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    1L,
+                    1L,
+                    1L);
+            core.store().replaceSnapshot(gatewayRecord.id(), List.of(tool), List.of(resource), List.of(prompt));
+            core.serverStore()
+                    .create(new ServerRecord(
+                            "mem-s",
+                            "memory-server",
+                            null,
+                            null,
+                            List.of(),
+                            true,
+                            Visibility.PUBLIC,
+                            null,
+                            null,
+                            Set.of(tool.id()),
+                            Set.of(resource.id()),
+                            Set.of(prompt.id()),
+                            1L,
+                            1L,
+                            1L));
+            var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
+            var plugins = ApplicationComponents.openPlugins(core, gateway, lifecycle);
+            var routes = ApplicationRoutes.create(
+                    core, identity, gateway, plugins, lifecycle, new DirectProxySettings(true, true));
+            try (var http = new NettyHttp1TestServer(routes.router())) {
+                awaitStatus(http, bearer, 200, 10);
+                awaitListStatus(http, bearer, "resources/list", 200, 10);
+                driver.measuring.set(true);
+                assertThat(core.store().getGateway(gatewayRecord.id())).isPresent();
+                assertThat(driver.executions.getAndSet(0)).isPositive();
+                driver.traces.clear();
+                for (String path : List.of("/mcp", "/servers/mem-s/mcp")) {
+                    for (String method : List.of("tools/list", "tools/call", "resources/list", "prompts/list")) {
+                        var result = post(http, path, bearer, method);
+                        assertThat(result.statusCode()).as(result.body()).isEqualTo(200);
+                        assertThat(JSON.readTree(result.body()).has("result"))
+                                .as(result.body())
+                                .isTrue();
+                        if (method.equals("tools/call"))
+                            assertThat(result.body()).contains("memory-ok");
+                        if (method.equals("tools/list"))
+                            assertThat(result.body()).contains("echo");
+                    }
+                    var denied = post(http, path, readOnly, "tools/call");
+                    assertThat(JSON.readTree(denied.body()).has("error"))
+                            .as(denied.body())
+                            .isTrue();
+                    assertThat(denied.body()).doesNotContain("memory-ok");
+                    assertThat(post(http, path, bearer + ".broken", "tools/call")
+                                    .statusCode())
+                            .isEqualTo(401);
+                }
+                assertThat(calls).hasValue(2);
+                var direct = post(http, "/mcp", bearer, "tools/list", "mem-direct");
+                assertThat(direct.body()).contains("remote");
+                assertThat(calls).hasValue(3);
+                driver.measuring.set(false);
+                assertThat(driver.executions.get())
+                        .as(
+                                "MCP memory reads: %s",
+                                driver.traces.stream().limit(1).toList())
+                        .isZero();
+                driver.failDatabaseStatements.set(true);
+                try {
+                    assertThat(post(http, bearer, "tools/call").body()).contains("memory-ok");
+                } finally {
+                    driver.failDatabaseStatements.set(false);
+                }
+                assertThat(identity.tokenStore().revoke(token.jti(), owner.id(), false, now + 1))
+                        .isTrue();
+                awaitStatus(http, bearer, 401, 14);
+                assertThat(post(http, bearer, "tools/call").statusCode()).isEqualTo(401);
+                assertThat(post(http, "/mcp", bearer, "tools/list", "mem-direct")
+                                .statusCode())
+                        .isEqualTo(401);
+                assertThat(calls).hasValue(4);
+            }
+        } finally {
+            upstream.stop(0);
+            DriverManager.deregisterDriver(driver);
+        }
+    }
 
     @Test
     void productionIngressRecordsOneCredentialRejectionPerRequest() throws Exception {
@@ -322,7 +600,7 @@ class ApplicationRoutesSnapshotTest {
                         originalPlugins.appBridgeCleanup(),
                         originalPlugins.appBridgeSessionService());
                 try (var netty =
-                        new NettyHttp1TestServer(ApplicationRoutes.create(core, identity, gateway, plugins, lifecycle)
+                        new NettyHttp1TestServer(refreshProbeRoutes(core, identity, gateway, plugins, lifecycle)
                                 .router())) {
                     awaitRefreshes(driver, 4);
                     driver.executions.set(0);
@@ -628,6 +906,7 @@ class ApplicationRoutesSnapshotTest {
                     assertThat(upstreamCalls).hasValue(0);
                     assertThat(driver.executions.get()).isPositive();
                     assertThat(pluginCalls).hasValue(5);
+                    awaitGatewayPolicy(gateway, "g");
                     var remote = postResource(netty, "/mcp", bearer, "test://remote");
                     assertThat(remote.body()).contains("federated");
                     assertThat(upstreamCalls).hasValue(1);
@@ -807,7 +1086,7 @@ class ApplicationRoutesSnapshotTest {
                         original.appBridgeSessionService());
                 original.pluginRuntimeStore().setGloballyEnabled(false, "test");
                 try (var netty =
-                        new NettyHttp1TestServer(ApplicationRoutes.create(core, identity, gateway, plugins, lifecycle)
+                        new NettyHttp1TestServer(refreshProbeRoutes(core, identity, gateway, plugins, lifecycle)
                                 .router())) {
                     awaitRefreshes(driver, 4);
                     assertThat(postNotification(netty, "/mcp", session, null).statusCode())
@@ -1153,7 +1432,7 @@ class ApplicationRoutesSnapshotTest {
                         originalPlugins.appBridgeCleanup(),
                         originalPlugins.appBridgeSessionService());
                 try (var netty =
-                        new NettyHttp1TestServer(ApplicationRoutes.create(core, identity, gateway, plugins, lifecycle)
+                        new NettyHttp1TestServer(refreshProbeRoutes(core, identity, gateway, plugins, lifecycle)
                                 .router())) {
                     awaitRefreshes(driver, 4);
                     driver.executions.set(0);
@@ -1456,6 +1735,7 @@ class ApplicationRoutesSnapshotTest {
                     assertThat(upstreamCalls).hasValue(0);
                     assertThat(driver.executions.get()).isPositive();
                     assertThat(pluginCalls).hasValue(6);
+                    awaitGatewayPolicy(gateway, "g");
                     var remote = postPrompt(netty, "/mcp", bearer, "remote");
                     assertThat(remote.statusCode()).isEqualTo(200);
                     assertThat(remote.body()).contains("federated");
@@ -2437,7 +2717,8 @@ class ApplicationRoutesSnapshotTest {
                         plugins,
                         lifecycle,
                         new DirectProxySettings(false),
-                        new SecurityAuditService(gateway.dataPlaneAudit(), true, false));
+                        new SecurityAuditService(gateway.dataPlaneAudit(), true, false),
+                        probeSettings("memory"));
                 String token = oidcRouteToken(keys, issuer);
                 if (promptOnly) {
                     assertPromptOidcSelection(routes.router(), token, jwksGate, driver, dataSource, user.id());
@@ -3023,7 +3304,7 @@ class ApplicationRoutesSnapshotTest {
                             original.mcpAppsPolicy(),
                             original.appBridgeCleanup(),
                             original.appBridgeSessionService());
-                    var router = ApplicationRoutes.create(
+                    var router = liveDelegationRoutes(
                                     core,
                                     identity,
                                     gateway,
@@ -3873,7 +4154,7 @@ class ApplicationRoutesSnapshotTest {
                                     new PluginExecutionSettings(java.time.Duration.ofSeconds(10)),
                                     original.toolPluginBindings(),
                                     original.a2aPluginBindings());
-                            var netty = new NettyHttp1TestServer(ApplicationRoutes.create(
+                            var netty = new NettyHttp1TestServer(liveDelegationRoutes(
                                             core,
                                             identity,
                                             gateway,
@@ -3886,7 +4167,8 @@ class ApplicationRoutesSnapshotTest {
                                                     original.mcpAppsPolicy(),
                                                     original.appBridgeCleanup(),
                                                     original.appBridgeSessionService()),
-                                            lifecycle)
+                                            lifecycle,
+                                            DirectProxySettings.fromSystem())
                                     .router())) {
                         awaitRefreshes(driver, driver.refreshCommits.get() + 4);
                         if (oidc) {
@@ -4540,7 +4822,7 @@ class ApplicationRoutesSnapshotTest {
                                             new PluginExecutionSettings(java.time.Duration.ofSeconds(10)),
                                             original.toolPluginBindings(),
                                             original.a2aPluginBindings());
-                                    var emptyNetty = new NettyHttp1TestServer(ApplicationRoutes.create(
+                                    var emptyNetty = new NettyHttp1TestServer(liveDelegationRoutes(
                                                     core,
                                                     identity,
                                                     gateway,
@@ -4553,7 +4835,8 @@ class ApplicationRoutesSnapshotTest {
                                                             original.mcpAppsPolicy(),
                                                             original.appBridgeCleanup(),
                                                             original.appBridgeSessionService()),
-                                                    emptyLifecycle)
+                                                    emptyLifecycle,
+                                                    DirectProxySettings.fromSystem())
                                             .router())) {
                                 awaitRefreshes(driver, driver.refreshCommits.get() + 4);
                                 driver.executions.set(0);
@@ -5470,7 +5753,7 @@ class ApplicationRoutesSnapshotTest {
                         Gate firstToolCommit =
                                 httpPlugin && allSettings && flags == 0 && dialect.equals("h2") ? new Gate() : null;
                         driver.afterToolCommit.set(firstToolCommit);
-                        var router = ApplicationRoutes.create(
+                        var router = liveDelegationRoutes(
                                         core,
                                         identity,
                                         gateway,
@@ -7020,7 +7303,7 @@ class ApplicationRoutesSnapshotTest {
                         plugins.appBridgeCleanup(),
                         plugins.appBridgeSessionService());
                 driver.pauseRefresh.set(true);
-                var routes = ApplicationRoutes.create(
+                var routes = liveDelegationRoutes(
                         core,
                         identity,
                         gateway,
@@ -7431,6 +7714,7 @@ class ApplicationRoutesSnapshotTest {
                             .isEqualTo(200);
                     driver.failToolRefresh.set(false);
                     awaitStatus(netty, session, 200, 8);
+                    awaitGatewayPolicy(gateway, record.id());
                     // Gate inside MCP_PRE_REQUEST: the handler has already captured the exact
                     // production snapshot, while RegistryMcpGatewayService has not yet read it.
                     Gate unchangedGate = new Gate();
@@ -8180,6 +8464,22 @@ class ApplicationRoutesSnapshotTest {
                     .as("server disable observed in the request snapshot")
                     .isLessThan(deadline);
             Thread.sleep(25);
+        }
+    }
+
+    // The local circuit and header policy view has its own refresh worker. Catalog
+    // commits cannot establish readiness after a new registration or a simulated outage.
+    private static void awaitGatewayPolicy(ApplicationComponents.Gateway gateway, String id) throws Exception {
+        var governance = gateway.upstream().governanceService();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (true) {
+            try {
+                governance.localView(id);
+                return;
+            } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException pending) {
+                if (System.nanoTime() >= deadline) throw pending;
+                Thread.sleep(20);
+            }
         }
     }
 

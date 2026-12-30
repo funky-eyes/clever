@@ -11,17 +11,19 @@ MCP、LLM、文件、任务、视频、治理和影子快照的默认刷新周�
 本地 `prompts/get` 和 `resources/read` 在本地哈希规范且唯一、认证及策略受支持时可使用快照。存在联邦记录时，还要求所有联邦哈希规范；对资源读取，还要求已安装插件全局关闭，且完整校验后的目标哈希与联邦记录不冲突；存在歧义或不支持的请求仍走现有数据库路径。
 
 
-对于符合条件的本地请求，已映射且启用、没有匹配待处理邀请的 OIDC 用户可使用同一快照进行认证、授权、资源读取和插件策略处理。首次开通及邀请兑换仍走数据库路径；人类委派 API Token 仍需实时数据库校验。OIDC 签名密钥发现或刷新仍可能访问身份提供方。
+对于符合条件的本地请求，已映射且启用、没有匹配待处理邀请的 OIDC 用户可使用同一快照进行认证、授权、资源读取和插件策略处理。首次开通及邀请兑换仍走数据库路径。OIDC 签名密钥发现或刷新仍可能访问身份提供方。
 
 完整校验通过、没有 `Mcp-Method` 请求头或使用扩展请求头的扩展通知，在插件未安装或全局关闭、认证和策略受支持且未选择 Direct Proxy 时可使用认证快照。其他通知保持现有路径；`notifications/initialized` 仍不受支持。 未安装 HTTP 前置或后置钩子时，受支持的通知也可以在全局 MCP 插件启用时使用已验证的生产快照，并按所选代次执行 MCP 前置钩子。在整个插件链执行前后检查代次和调用方，不在各个钩子之间检查；观察到代次变化或撤权时拒绝请求，不会重放钩子。
 
 用户委托的 API Token 让程序在用户授予的范围内调用模型。例如，团队脚本可以使用成员创建的令牌，无需该成员保持登录。如果这名成员失去调用权限，网关在观察到变更后会拒绝该令牌。
 
-LLM 数据面默认使用[快照鉴权](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode)，适用于用户委托的 API Token 和映射到此类令牌的 OIDC 调用方。在 `database` 模式下或 LLM 数据面之外，网关每次都会实时校验数据库中的令牌、账号状态、团队成员关系和角色授权。需要实时校验时，若授权存储不可用，网关会在派发前返回 HTTP 503。已发送的请求无法撤回。Bootstrap 身份的 API Token 仍须配置有效的 bootstrap 信任锚。
+启用快照时，符合条件的 MCP 请求默认使用 `CLEVER_MCP_AUTHORIZATION_MODE=memory`。每个实例用自己的已验证快照校验用户委托的 API Token、账号、团队成员关系和角色。各实例成功刷新到包含变更的快照后撤权生效，数据库故障期间可能延迟。需要沿用实时校验时，设置 `CLEVER_MCP_AUTHORIZATION_MODE=database`。显式选择 `memory` 时，启动必须能启用受支持的快照。
+
+LLM 数据面默认使用[快照鉴权](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode)，适用于用户委托的 API Token 和映射到此类令牌的 OIDC 调用方。对于管理接口、直接 A2A 调用、传统 MCP 路径和使用 `database` 模式的数据面，网关每次都会实时校验数据库中的令牌、账号状态、团队成员关系和角色授权。需要实时校验时，若授权存储不可用，网关会在派发前返回 HTTP 503。已发送的请求无法撤回。Bootstrap 身份的 API Token 仍须配置有效的 bootstrap 信任锚。
 
 符合条件的本地 Prompt/Resource 读取在插件启用时也使用同一快照执行 HTTP、MCP 和资源或 Prompt 钩子。钩子执行期间观察到快照代次变化会拒绝请求，不重放钩子；插件自身的外部访问不受此保证。已校验扩展通知仍有单独的快照条件，其他路径仍可能同步访问数据库。
 
-符合条件的根路径和虚拟服务器目录 Tool `tools/list`、`tools/call` 使用同一代调用者和 HTTP 插件策略，包括已验证且已映射的 OIDC 用户。Tool 处理开始后若代际变化，关联请求 ID 的 MCP 错误包含 `outcome: unknown` 和 `retryable: false`，客户端不要自动重发。不支持的策略固定走完整数据库路径，人类委托 API Token 仍需实时授权；OIDC 首次建号、邀请兑现和 Task 持久化保留既有数据库路径。
+符合条件的根路径和虚拟服务器目录 Tool `tools/list`、`tools/call` 使用同一代调用者和 HTTP 插件策略，包括已验证且已映射的 OIDC 用户。Tool 处理开始后若代际变化，关联请求 ID 的 MCP 错误包含 `outcome: unknown` 和 `retryable: false`，客户端不要自动重发。不支持的策略固定走完整数据库路径。OIDC 首次建号、邀请兑现和 Task 持久化保留既有数据库路径。
 
 走生产 MCP 快照的 gRPC Tool 列表和调用从内存读取服务注册与 Reflection 结果。gRPC 管理接口、工具预览和旧版 MCP 的 gRPC 路径仍在请求时查库。满足条件的直连 A2A 在已运行实例上享有同样的断库续用时限，派发前会对照当前快照重新检查调用者和 Agent。快照缺失或过期时返回 HTTP 503。旧版 A2A 路径和进程启动仍需要数据库连接。[各路径的断库行为](../../CONFIGURATION.md#database-outage-behavior-by-route)
 
@@ -153,7 +155,7 @@ OIDC 签名密钥及发现地址默认缓存 600 秒，可用 `CLEVER_OIDC_JWKS_
 
 Direct Proxy 的 `tools/call` 应用 Tool 前置插件，并在转发前校验插件处理后的参数；完成结果和 Task 结果应用 Tool 后置插件。多轮交互令牌仍绑定客户端原始参数。
 
-在满足快照条件时，根路径 Direct Proxy 的开放上游 `tools/list` 和 `tools/call` 使用内存快照；关闭按用户凭据覆盖时，静态 Bearer 和 API Key 上游也可使用快照。撤权和配置变更适用上述生产快照的正常有效期和故障续用规则。超过适用期限后拒绝请求。已发送的请求无法撤回。启用 Tasks 或 MRTR 后，符合条件的 `tools/list` 仍可使用快照；`tools/call`、任务和交互续传仍使用原有路径。OAuth `client_credentials`、`authorization_code` 以及使用 `inbound_user_jwt` 或 `user_oauth_token` 为主体的 `token-exchange` 上游符合条件。用户令牌适用上文独立的缓存及故障、撤销边界，用户令牌的缓存和故障规则独立于生产快照故障期限；Vault 凭据查询仍可能产生网络请求。 根路径符合条件的 `tools/list` 和 `tools/call` 使用同一 HTTP 插件策略快照，已验证且已映射的 OIDC 用户也适用。Tool 处理开始后若快照变化，返回关联请求 ID 且包含 `outcome: unknown`、`retryable: false` 的 MCP 错误，客户端不要自动重发。其他 Direct Proxy HTTP 路径仍可能同步读取数据库。人类委托的 API Token 仍需实时数据库重验；OIDC 首次建号和邀请兑现仍走既有数据库路径。
+在满足快照条件时，根路径 Direct Proxy 的开放上游 `tools/list` 和 `tools/call` 使用内存快照；关闭按用户凭据覆盖时，静态 Bearer 和 API Key 上游也可使用快照。撤权和配置变更适用上述生产快照的正常有效期和故障续用规则。超过适用期限后拒绝请求。已发送的请求无法撤回。启用 Tasks 或 MRTR 后，符合条件的 `tools/list` 仍可使用快照；`tools/call`、任务和交互续传仍使用原有路径。OAuth `client_credentials`、`authorization_code` 以及使用 `inbound_user_jwt` 或 `user_oauth_token` 为主体的 `token-exchange` 上游符合条件。用户令牌适用上文独立的缓存及故障、撤销边界，用户令牌的缓存和故障规则独立于生产快照故障期限；Vault 凭据查询仍可能产生网络请求。 根路径符合条件的 `tools/list` 和 `tools/call` 使用同一 HTTP 插件策略快照，已验证且已映射的 OIDC 用户也适用。Tool 处理开始后若快照变化，返回关联请求 ID 且包含 `outcome: unknown`、`retryable: false` 的 MCP 错误，客户端不要自动重发。其他 Direct Proxy HTTP 路径仍可能同步读取数据库。符合条件的用户委托 API Token 遵循 MCP 授权配置。OIDC 首次建号和邀请兑现仍走既有数据库路径。
 
 根路径 `/mcp` 的 Direct Proxy `input_required` **默认关闭**。仅在使用持久化 JDBC、已配置 `CLEVER_ENCRYPTION_KEY`，并显式设置 `CLEVER_DIRECT_PROXY_ENABLED=true` 与 `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true` 时启用。异步 Tasks 使用独立开关。上游续传状态在数据库中加密保存，客户端只能拿到有效期两分钟的一次性本地不透明令牌；每轮交互生成新令牌，并绑定原始 Tool 参数、身份、Gateway 版本及请求方法。令牌领取后如遇上游失败或 OAuth 401，**不会自动重试**，应重新发起 Tool 交互。上游未同时返回非空的 `requestState` 与 `inputRequests` 时拒绝续传。此功能不开放给 Virtual Server 或 AppBridge 路由。
 
