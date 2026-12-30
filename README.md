@@ -193,6 +193,19 @@ For contributor/agent constraints see [AGENTS.md](AGENTS.md). Release candidates
 <details>
 <summary>Benchmark evidence and measurement notes</summary>
 
+<a id="mcp-http1-b1-2026-12-30"></a>
+
+## Clever MCP on HTTP/1.1 · B1 (2026-12-30)
+
+B1 was the first optimized run. Both methods completed 500,000 requests with zero errors. The two optimized runs together reached 4,849.8 QPS for list and 1,997.8 QPS for call.
+
+| B1 method | QPS | Client mean / P99 / P99.9 (ms) | Gateway mean / P99 / P99.9 (ms) |
+| --- | ---: | ---: | ---: |
+| `tools/list` | 4,911.9 | 0.812 / 2.435 / 7.198 | 0.376 / 1.290 / 4.635 |
+| `tools/call` | 1,995.0 | 2.004 / 5.040 / 11.018 | 0.547 / 1.244 / 3.680 |
+
+[B1 results, both runs and measurement details](docs/benchmarks/README.md#mcp-http1-b1-2026-12-30)
+
 <a id="mcp-ha-soak-2026-11-29"></a>
 
 ## Clever MCP one-hour HTTP/2 soak (2026-11-29)
