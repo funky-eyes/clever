@@ -73,7 +73,7 @@ class ApplicationRoutesSnapshotTest {
                 mode));
     }
 
-    private static ApplicationRoutes.Routes refreshProbeRoutes(
+    static ApplicationRoutes.Routes refreshProbeRoutes(
             ApplicationComponents.Core core,
             ApplicationComponents.Identity identity,
             ApplicationComponents.Gateway gateway,

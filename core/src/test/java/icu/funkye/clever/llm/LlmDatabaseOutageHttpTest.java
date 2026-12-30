@@ -26,6 +26,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
@@ -34,11 +35,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Real TCP gateway and H2 database shutdown/restart; not a PostgreSQL/MySQL substitute. */
 class LlmDatabaseOutageHttpTest {
@@ -313,6 +316,9 @@ class LlmDatabaseOutageHttpTest {
                         assertThat(borrowedOnRequest).hasValue(0);
                         restart.run();
                         databaseStopped.set(false);
+                        // Reopening the proxy does not replace every broken pooled connection.
+                        // Wait for replay before mutating plugin state exactly once.
+                        assertSettled(durable, team, outageId, true);
                         runtime.setGloballyEnabled(true, "test");
                         long ready = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
                         while (System.nanoTime() < ready
@@ -495,7 +501,7 @@ class LlmDatabaseOutageHttpTest {
             restart.run();
         }
 
-        assertSettled(durable, team, outageId);
+        assertSettled(durable, team, outageId, true);
         var recovered = gateway.post(path, bearer, chat);
         assertThat(recovered.statusCode()).as(recovered.body()).isEqualTo(200);
         assertThat(recovered.headers().firstValue("x-clever-cache")).contains("hit");
@@ -511,19 +517,72 @@ class LlmDatabaseOutageHttpTest {
     }
 
     private static void assertSettled(JdbcLlmUsageStore durable, String team, String requestId) throws Exception {
+        assertSettled(durable, team, requestId, false);
+    }
+
+    private static void assertSettled(JdbcLlmUsageStore durable, String team, String requestId, boolean recovering)
+            throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        var attempts = durable.diagnostics(team, requestId);
+        Callable<List<LlmUsageStore.Attempt>> read = () -> durable.diagnostics(team, requestId);
+        var attempts = readAttempts(read, recovering, deadline);
         while (System.nanoTime() < deadline
                 && (attempts.size() != 1
                         || !"SUCCESS".equals(attempts.getFirst().outcome()))) {
             Thread.sleep(25);
-            attempts = durable.diagnostics(team, requestId);
+            attempts = readAttempts(read, recovering, deadline);
         }
         assertThat(attempts).as("durable usage for %s", requestId).hasSize(1);
         assertThat(attempts.getFirst().ordinal()).isEqualTo(1);
         assertThat(attempts.getFirst().outcome()).isEqualTo("SUCCESS");
         assertThat(attempts.getFirst().usageState()).isEqualTo("provider_reported");
         assertThat(attempts.getFirst().totalTokens()).isEqualTo(3L);
+    }
+
+    private static List<LlmUsageStore.Attempt> readAttempts(
+            Callable<List<LlmUsageStore.Attempt>> read, boolean recovering, long deadline) throws Exception {
+        while (true) {
+            try {
+                return read.call();
+            } catch (SQLException failure) {
+                String state = failure.getSQLState();
+                // A stale H2 TCP session reports 90067 instead of SQLState class 08.
+                boolean disconnected = state != null && (state.startsWith("08") || "90067".equals(state));
+                if (!recovering || !disconnected || System.nanoTime() >= deadline) throw failure;
+                Thread.sleep(25);
+                if (System.nanoTime() >= deadline) throw failure;
+            }
+        }
+    }
+
+    @Test
+    void onlyRecoveryReadsRetryConnectionFailures() throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        var disconnected = new SQLException("disconnected", "08006");
+        var reads = new AtomicInteger();
+        Callable<List<LlmUsageStore.Attempt>> interruptedRead = () -> {
+            int attempt = reads.getAndIncrement();
+            if (attempt == 0) throw disconnected;
+            if (attempt == 1) throw new SQLException("H2 session closed", "90067");
+            return List.of();
+        };
+        assertThat(readAttempts(interruptedRead, true, deadline)).isEmpty();
+        assertThat(reads).hasValue(3);
+        reads.set(0);
+        assertThatThrownBy(() -> readAttempts(interruptedRead, false, deadline)).isSameAs(disconnected);
+        reads.set(0);
+        assertThatThrownBy(() -> readAttempts(interruptedRead, true, System.nanoTime()))
+                .isSameAs(disconnected);
+        for (var failure : List.of(new SQLException("syntax", "42000"), new SQLException("unknown"))) {
+            reads.set(0);
+            assertThatThrownBy(() -> readAttempts(
+                            () -> {
+                                if (reads.getAndIncrement() == 0) throw failure;
+                                return List.of();
+                            },
+                            true,
+                            deadline))
+                    .isSameAs(failure);
+        }
     }
 
     @Test
