@@ -6,13 +6,10 @@
 
 **ライセンス：** [Apache-2.0 AND Anti-996](LICENSE_POLICY.md) — Clever が権利を持つ著作物には両方の条件が適用されます。[LICENSE](../LICENSE) を参照。
 
-本ページは、現在のプロジェクトドキュメントへの**単一のナビゲーション入口**です。リポジトリのルートで継続管理する Markdown の入口は `README.md`、各 `README.<locale>.md` 訳、`AGENTS.md` です。過去の日次開発メモ、作業ツリーの復元一覧、パッチの記録は[開発履歴アーカイブ](archive/development-history.md)に要約し、現在の技術仕様とは扱いません。
-
 ## 推奨する閲覧順
 
 | 知りたい内容 | 正本ドキュメント |
 | --- | --- |
-| 過去のソース評価（2026-11-15）と検証範囲 | [CURRENT_STATE.md](CURRENT_STATE.md) |
 | コンポーネントとプロトコルのアーキテクチャ | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 本番設定と設定例 | [CONFIGURATION.md](CONFIGURATION.md) |
 | OAuth、OIDC、アウトバウンド通信の信頼ポリシー | [OAUTH_SECURITY.md](OAUTH_SECURITY.md) |
@@ -28,26 +25,24 @@
 
 - [JVM GA 検証手順](jvm-ga.md) — GraalVM 25 shaded JAR の厳密な候補成果物に対する独立した検証根拠。
 - [Native Image GA 検証手順](release-candidate.md) — Native バイナリと QUIC/HTTP/3 ランタイムに対する独立した厳格な検証。
-- [過去の開発履歴](archive/development-history.md) — 設計判断やソース復元の背景を保存したもので、**現在の QA 報告ではありません**。
 - [エージェント／コントリビューターの規則](../AGENTS.md) — プロジェクトのエージェントが参照できるようルートに置きます。
 
 ## 追加の統合ガイド
 
-- [アーキテクチャ概要とレビュー](architecture/OVERVIEW.md) / [JVM 優先のメインライン計画](development/MAINLINE.md).
+- [JVM 優先のメインライン計画](development/MAINLINE.md)
 - [配布物とランチャー](../distribution/README.md), [日本語運用ガイド](guide/ja-JP/README.md), [サードパーティのリリース整合性](GA_RELEASE_LEGAL_GATE.md).
-- [JVM 負荷検証の根拠](JVM_LOAD_EVIDENCE.md) / [日付付き ContextForge v1.0.11 監査](CONTEXTFORGE_V1_0_11_PARITY.md).
-- [MCP の過去の診断](archive/mcp-diagnostics-2026-11-21.md) — 2026-11-21 の調査要約と完全なレポートの取得方法。
-- 設計：[MCP データプレーン](MCP_DATA_PLANE_DESIGN_REVIEW.md)、[単一ディスパッチ](LOCAL_TOOL_SINGLE_DISPATCH_DESIGN.md)、[プロバイダー間関連付けの保護](SERVER_ASSOCIATION_PROVIDER_FENCE_DESIGN.md)、[HTTP マルチプロトコルのレビュー](HTTP_MULTIPROTOCOL_REFERENCE_REVIEW_2026-11-21.md)。
-- 性能：[MCP ベンチマーク報告書](benchmarks/README.ja-JP.md)、[2 CPU / 2 GiB 計画](MCP_2C2G_BENCHMARK_PLAN_2026-11-21.md)、[2026-11-24 の測定と分析](benchmarks/README.ja-JP.md#historical-diagnostics)。ベンチマークの生データはリポジトリに含まれません。
+- [JVM 負荷検証の根拠](JVM_LOAD_EVIDENCE.md)
+- [MCP データプレーン](MCP_DATA_PLANE_DESIGN_REVIEW.md)と[プロバイダー間の関連付けの設計](SERVER_ASSOCIATION_PROVIDER_FENCE_DESIGN.md)
+- [MCP ベンチマーク報告書](benchmarks/README.ja-JP.md)と[測定手順](../benchmark/README.md)
 - 運用と対象範囲：[メトリクス](GATEWAY_METRICS.md)、[スナップショットのシャドーモード](snapshot-shadow.md)、[コンソール受け入れ](CONSOLE_PARITY_STATUS.md)、[外部 Bearer プロファイル案](architecture/external-bearer-auth-profiles.md)。
 
 ## 文書の保守基準
 
 1. **コードとワークフローを正とします。** `pom.xml`、`CleverConfig.java`、本番コード、`.github/workflows/` がチェックアウトしたコミットの実装を定義します。動作、設定、バージョン、リリース条件を変更する際は**同じ PR**で該当ドキュメントを更新してください。
 2. **検証成功や GA 状態を推測しません。** *ソースに実装済み*、*テストでカバー*、*厳密な SHA で合格*、*未マージの PR*、*GA 昇格済み*を区別します。静的チェックだけでは Native ランタイムを証明できず、未マージ PR の機能は `main` にありません。
-3. **事実ごとに正本を一つにします。** コマンドや設定は CONFIGURATION、アーキテクチャは ARCHITECTURE、進捗や証拠不足は CURRENT_STATE、リリース検証は各手順書を参照してください。長文を複製せずリンクします。
-4. **日付入りの進捗メモを乱立させません。** 過去の要約は `docs/archive/` に置き、過去の正確なスナップショットやパッチは Git 履歴を使います。ルートに `DEV_PROGRESS_*`、`CHECKPOINT_*`、復元関連 Markdown を増やしません。
+3. **情報ごとに参照元を一つにします。** 設定やコマンドは CONFIGURATION、構成は ARCHITECTURE、リリースの検証条件は各手順書にまとめ、他のページからリンクします。
+4. **過去の版は Git 履歴で確認します。** 日々の進捗、パッチ、作業ツリーの復元メモをドキュメントに追加しません。
 5. **レビューしやすい文書にします。** 短い節、具体的なソース／テスト参照、相対 Markdown リンクを使い、認証情報や環境固有の秘密を含めません。競合する仕様書を増やさず正本を更新してください。
 6. **README の四言語を同期します。** ルート README と本索引は英語・簡体字中国語・韓国語・日本語で提供します。英語原文を変更する際は同じ PR で翻訳、切替リンク、コマンド、バージョン、リンク先、GA の注意書きを更新してください。詳細技術仕様は複製せず英語の正本にリンクします。
 
-**更新時点：** CURRENT_STATE は記載されたソースコミットに対する日付付き評価であり、**リアルタイム CI ダッシュボードではありません**。現在の状態は候補 SHA に対応するワークフローを確認し、基準が変わったら評価を更新してください。
+**検証結果は対象の候補コミットで実行したワークフローで確認してください。**

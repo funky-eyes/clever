@@ -1,6 +1,6 @@
 # Controlled LLM accounting measurements
 
-These two experiments address separate questions in [#429](https://github.com/funky-eyes/clever/issues/429) and [#438](https://github.com/funky-eyes/clever/issues/438). Each used synthetic traffic, disposable PostgreSQL databases and isolated GraalVM JDK 25 processes with G1, `-Xmx1300m`, two active processors and no initial heap override. Timing depends on the topology and load. None of the numbers are production estimates or measurements of a frozen 0.4.0 installer.
+The budget balance experiments for [#429](https://github.com/funky-eyes/clever/issues/429) used synthetic traffic, disposable PostgreSQL databases and isolated GraalVM JDK 25 processes with G1, `-Xmx1300m`, two active processors and no initial heap override. Timing depends on the topology and load. None of the numbers are production estimates or measurements of a frozen 0.4.0 installer.
 
 ## Budget balances and ledger growth
 
@@ -62,17 +62,3 @@ Each cell gives baseline → candidate. Times show P50/P95/P99 in milliseconds. 
 | separate-teams | 64 | 350.40 → 262.40 | 89.45/194.98/239.46 → 99.17/274.74/335.14 | 59.70/144.63/194.41 → 79.96/208.22/227.02 | 146.51/313.26/400.35 → 184.31/438.01/528.17 | 0.00 → 0.00 | 0.00 → 0.00 | 0.02 → 0.01 |
 
 All 46,080 measured requests reconciled. Throughput increased in 26 of 30 groups. At 64 workers with separate teams it dropped 25.11%. With one team and independent callers and models at 64 workers, settlement P99 rose from 153.47 to 238.02 ms. When the same layout instead started with 2,048 charges and ran 4,096 requests per leg, throughput rose from 44.3 to 293.0 requests/s and settlement P99 fell from 302.99 to 271.76 ms. The four additional legs reconciled 16,384 measured requests. Short-window regressions and cold rebuild cost remain rollout considerations.
-
-## Historical accounting strategy comparison
-
-We rebuilt [6cffe5fa3](https://github.com/funky-eyes/clever/commit/6cffe5fa3d1c75058f239256eed8cf890b8c85a3) and [85ad5e68a](https://github.com/funky-eyes/clever/commit/85ad5e68ac09ab23fd13530bb19edc7a69a79cd5) once each. The original JARs were unavailable. The JDK distribution, load driver toolchain and candidate file count differ from the historical run. Rebuilt JAR SHA-256 values were `f9858ae3bc6bd41ded68dc779f65ae48eb73bdb1e5c3df8366c3a060b2033586` and `b8335b7d1f079dc47e6d8557dad3c5346dee4bad5bb3520eacfa2143a85809c6`.
-
-Each phase put one JVM on each of two nodes, PostgreSQL on the first and the load generator and controlled upstream on the second. Eight closed-loop workers sent 512 warm-up requests and four windows of 1,000 requests. Orders were ABBA and BAAB. For each block we compared the means of the two phases for each revision. The table reports the median relative change across blocks.
-
-| Mode | Teams | Blocks | Throughput | Drained throughput | P95 | P99 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Database | 8 | 4 | −0.52% | −0.53% | +1.53% | +4.09% |
-| Local | 8 | 2 | −0.41% | −0.50% | +1.39% | +2.17% |
-| Database | 1 | 2 | +0.07% | +0.07% | −1.14% | −3.14% |
-
-All 128,000 measured and 16,384 warm-up requests in the eight completed blocks reconciled. The first attempt at block five stopped on a routing 500. We checked the 2,511 successful requests separately and repeated the entire block. The changes in the eight-team runs also occur with local accounting. The one-team database runs move in the opposite direction. This evidence cannot isolate an accounting strategy as the cause.

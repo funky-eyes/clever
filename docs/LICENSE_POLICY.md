@@ -1,9 +1,5 @@
 # Clever licensing policy
 
-**Current repository state:** private development repository, not a declared GA
-release. This file defines the project-owned work's intended cumulative license
-terms; it does **not** claim a publicly released GA package.
-
 ## License expression
 
 `Apache-2.0 AND LicenseRef-Anti-996-1.0`
@@ -44,10 +40,9 @@ an unqualified Apache-2.0-only project.
   independent licenses, copyrights and attribution obligations. The AND
   declaration cannot override third-party rights or automatically relicense
   work whose copyright owner did not grant those rights.
-- No public GA release is claimed. If an older version or other material was
+- If an older version or other material was
   **actually supplied** with an Apache-2.0 grant to a recipient, that prior
-  grant is not withdrawn by editing this repository. Being private and
-  not yet GA does not by itself prove whether such grants were made.
+  grant is not withdrawn by editing this repository.
 
 Project maintainers should establish ownership/licensing authority for any
 incorporated contribution. No ASF vote or invented external approval workflow

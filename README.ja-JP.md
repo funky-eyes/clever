@@ -190,12 +190,11 @@ CLEVER_JVM_GC=ZGC
 
 文書一覧と保守ルールは **[docs/README.ja-JP.md](docs/README.ja-JP.md)** から確認してください。詳細な技術仕様についてはリンク先の英語原文を正とします。
 
-- [現在の実装状況と未完了の GA 検証](docs/CURRENT_STATE.md)
 - [アーキテクチャとプロトコル契約](docs/ARCHITECTURE.md)
 - [ランタイム設定](docs/CONFIGURATION.md), [OAuth／セキュリティ](docs/OAUTH_SECURITY.md) & [ストレージ](docs/STORAGE.md)
 - [運用と可観測性](docs/OPERATIONS.md), [Workload ID の伝播](docs/WORKLOAD_IDENTITY_PROPAGATION.md) & [通知 outbox の性能根拠](docs/NOTIFICATION_OUTBOX_PERFORMANCE.md)
 - [Native Image エンジニアリング](docs/NATIVE_IMAGE.md), [JVM GA](docs/jvm-ga.md) & [Native GA](docs/release-candidate.md)
-- [ContextForge との互換範囲](docs/COMPATIBILITY.md) & [過去の開発アーカイブ](docs/archive/development-history.md)
+- [ContextForge との互換範囲](docs/COMPATIBILITY.md)
 
 コントリビューター／エージェント向け制約は [AGENTS.md](AGENTS.md) を参照してください。リリース候補は**正確なコミットと実際にパッケージ化されたバイナリ**に対して検証する必要があります。ユニットテストの成功だけでは GA の宣言になりません。
 
@@ -259,7 +258,7 @@ B1 は最適化後の 1 回目の測定です。各メソッドで 50 万件が�
 
 今回 Clever のスループットは AISIX に対し list が 3.83 倍、call が 1.33 倍でした。AISIX のコンテナメモリは少なく、call の P99 と P99.9 もわずかに低くなりました。前回の Clever HTTP/1.1 Java 測定に対し、list QPS は 3.3% 増加し、call QPS は 5.9% 減少しました。
 
-[比較の詳細、過去の Java 結果、測定条件](docs/benchmarks/README.ja-JP.md#java-comparison-500k) · [比較試験の構成とリソース設定](docs/benchmarks/README.ja-JP.md#java-comparison-topology) · [11 月 25 日の比較](docs/benchmarks/README.ja-JP.md#earlier-comparison)
+[比較の詳細、過去の Java 結果、測定条件](docs/benchmarks/README.ja-JP.md#java-comparison-500k) · [比較試験の構成とリソース設定](docs/benchmarks/README.ja-JP.md#java-comparison-topology)
 
 ### 最大ヒープのみを明示した Clever ZGC の再測定
 

@@ -59,20 +59,20 @@ Clever は Java/GraalVM のデータプレーンと JDBC 永続化コントロ�
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.42-RC2-jvm.tar.gz` | 互換性のある Java 25 ランタイムが必要です（ビルド検証には GraalVM JDK 25 を使用）。JDK は同梱されません。 |
+| JVM | `clever-0.3.42-jvm.tar.gz` | 互換性のある Java 25 ランタイムが必要です（ビルド検証には GraalVM JDK 25 を使用）。JDK は同梱されません。 |
 | AOT | `clever-<version>-aot-linux-amd64.tar.gz` | Java を必要としない Linux amd64 向けネイティブ実行ファイルです。互換性のあるシステムライブラリと、独立した Native Image リリース検証が必要です。 |
 
 `main` のソースから作成する JVM パッケージは `clever-<version>-jvm-linux-amd64-worktree.tar.gz` です。`main` のパッケージングツールで作成する、バージョンを固定した Linux amd64 JVM 候補のファイル名は `clever-<version>-jvm-linux-amd64.tar.gz` です。[ソースからのパッケージ作成](../../../distribution/README.md#build-an-installation-archive-with-maven)
 
 JVM パッケージには PostgreSQL と開発用 H2 が含まれ、MySQL には別途入手した Connector/J を `libs/` に配置します。Native は PostgreSQL のみをサポートします。Connector/J のネイティブ実行ファイルへの再配布権が未確認であり、H2 も PostgreSQL 限定の配布対象外だからです。これは配布方針であり、GraalVM の制限ではありません。両インストーラーの PostgreSQL・セキュリティ既定値と設定ファイル／環境変数の優先順位は同じです。Native 実行ファイルを直接起動する場合は PostgreSQL を明示的に設定してください。
 
-> RC2 の GitHub Release は `lib/clever-core.jar` を含む JVM パッケージを提供します。パッケージにはプロジェクトの `LICENSE` と `NOTICE` が含まれます。Native Image には独立したリリース検証があります。 [0.3.42-RC2](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)
+> 0.3.42 の GitHub Release は `lib/clever-core.jar` を含む JVM パッケージを提供します。パッケージにはプロジェクトの `LICENSE` と `NOTICE` が含まれます。Native Image には独立したリリース検証があります。 [0.3.42](https://github.com/funky-eyes/clever/releases/tag/0.3.42)
 
 <a id="展開と起動"></a>
 
 ## ダウンロードと展開
 
-リリースページから `clever-0.3.42-RC2-jvm.tar.gz`、`jvm-checksums.sha256`、`jvm-build-provenance.json` を同じディレクトリにダウンロードし、検証してから展開します。
+リリースページから `clever-0.3.42-jvm.tar.gz`、`jvm-checksums.sha256`、`jvm-build-provenance.json` を同じディレクトリにダウンロードし、検証してから展開します。
 
 ```bash
 sha256sum -c jvm-checksums.sha256
@@ -81,8 +81,8 @@ sha256sum -c jvm-checksums.sha256
 macOS では `shasum -a 256 -c jvm-checksums.sha256` を使います。両方の検証に成功したら展開します。
 
 ```sh
-tar -xzf clever-0.3.42-RC2-jvm.tar.gz
-cd clever-0.3.42-RC2-jvm
+tar -xzf clever-0.3.42-jvm.tar.gz
+cd clever-0.3.42-jvm
 ```
 
 ## 安全な設定
@@ -299,7 +299,7 @@ systemd/Docker ではフォアグラウンドの `run` を推奨します。手�
 - [Clever distribution](../../../distribution/README.md)
 - [JVM release gate](../../jvm-ga.md)
 - [JVM/AOT release candidate](../../release-candidate.md)
-- [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)
+- [ContextForge との互換範囲](../../COMPATIBILITY.md)
 
 ## LLM ゲートウェイの設定
 

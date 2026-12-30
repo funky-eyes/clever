@@ -12,9 +12,9 @@ runtime payload and versioned archive belong to one install directory.
 Do not copy Seata's bundled NOTICE or third-party licenses verbatim.
 One user-facing service and configuration contract supports two runtimes.
 
-## RC2 JVM installer
+## 0.3.42 JVM installer
 
-The [0.3.42-RC2 GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) provides one JVM installer with a POSIX launcher and a bundled `lib/clever-core.jar`. Bring a compatible Java 25 runtime. The shaded JAR includes Netty QUIC JNI libraries for Linux and macOS on x86-64 and ARM64. Linux io_uring support is included for x86-64 and ARM64.
+The [0.3.42 GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42) provides one JVM installer with a POSIX launcher and a bundled `lib/clever-core.jar`. Bring a compatible Java 25 runtime. The shaded JAR includes Netty QUIC JNI libraries for Linux and macOS on x86-64 and ARM64. Linux io_uring support is included for x86-64 and ARM64.
 
 Download the installer, `jvm-checksums.sha256` and `jvm-build-provenance.json` into one directory and verify them.
 
@@ -25,15 +25,15 @@ sha256sum -c jvm-checksums.sha256
 On macOS, use `shasum -a 256 -c jvm-checksums.sha256`. After both digests verify, unpack the installer.
 
 ```sh
-tar -xzf clever-0.3.42-RC2-jvm.tar.gz
-cd clever-0.3.42-RC2-jvm
+tar -xzf clever-0.3.42-jvm.tar.gz
+cd clever-0.3.42-jvm
 ```
 
-The checksum manifest covers the installer and `jvm-build-provenance.json`. The build provenance records the tag, exact Git commit and tree, and the bundled JAR digest. See the [RC2 release notes](https://github.com/funky-eyes/clever/blob/cc23457c16d9882e23509302e129443018292ca7/docs/releases/0.3.42-RC2.md) for compatibility and verification.
+The checksum manifest covers the installer and `jvm-build-provenance.json`. The build provenance records the tag, exact Git commit and tree, and the bundled JAR digest. See the [0.3.42 release notes](https://github.com/funky-eyes/clever/blob/8a587be5b1c4454cbc2ead294f0a8518c917363d/docs/releases/0.3.42.md) for compatibility and verification.
 
 ### Configure and start Clever
 
-Stay in the extracted `clever-0.3.42-RC2-jvm` directory. For a fresh deployment, create a private configuration from the bundled template.
+Stay in the extracted `clever-0.3.42-jvm` directory. For a fresh deployment, create a private configuration from the bundled template.
 
 ```sh
 (
@@ -44,7 +44,7 @@ Stay in the extracted `clever-0.3.42-RC2-jvm` directory. For a fresh deployment,
 )
 ```
 
-Edit `conf/clever.properties` and save it. Set `clever.auth.required=true`, a random `clever.jwt.secret`, `clever.bootstrap.admin.username=admin`, and a generated `clever.bootstrap.admin.password`. Set the database connection, a stable encryption key, and TLS for your deployment. The [release quick start](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2#download-and-install) provides a complete loopback H2 configuration for a first run.
+Edit `conf/clever.properties` and save it. Set `clever.auth.required=true`, a random `clever.jwt.secret`, `clever.bootstrap.admin.username=admin`, and a generated `clever.bootstrap.admin.password`. Set the database connection, a stable encryption key, and TLS for your deployment. The [release quick start](https://github.com/funky-eyes/clever/releases/tag/0.3.42#download-and-install) provides a complete loopback H2 configuration for a first run.
 
 Run this command from the same directory after saving the configuration.
 
@@ -62,7 +62,7 @@ Use the [local console](http://127.0.0.1:6011/console/) and sign in with the adm
 
 ## Archive layout
 
-    clever-0.3.42-RC2-jvm/
+    clever-0.3.42-jvm/
       bin/clever                    common launcher
       lib/clever-core.jar           shaded Java 25 JVM JAR
       libs/                         empty; operator-only external JDBC JARs
@@ -96,7 +96,7 @@ empty `libs/` directory. After extracting the archive, independently obtain
 a compatible Connector/J 9.7.0 JAR under its own license and place it there:
 
 ```text
-clever-0.3.42-RC2-jvm/
+clever-0.3.42-jvm/
   bin/clever
   lib/clever-core.jar
   libs/mysql-connector-j-9.7.0.jar  # copied by the operator; NOT in the archive
@@ -292,8 +292,8 @@ explicit `--sha` and `--tree` for a JVM `x.y.z-SNAPSHOT` archive.
 ## From immutable release-candidate binaries
 
 The examples use the Linux amd64 packager on `main`. Set `VERSION` to the
-frozen version of the verified candidate. For the portable RC2 release, use
-the [commands in the tagged source](https://github.com/funky-eyes/clever/blob/cc23457c16d9882e23509302e129443018292ca7/distribution/README.md#from-immutable-release-candidate-binaries).
+frozen version of the verified candidate. For the portable 0.3.42 release, use
+the [commands in the tagged source](https://github.com/funky-eyes/clever/blob/8a587be5b1c4454cbc2ead294f0a8518c917363d/distribution/README.md#from-immutable-release-candidate-binaries).
 
     python3 distribution/package.py build --runtime jvm \
       --platform linux-amd64 --version "$VERSION" --sha "$SHA" --tree "$TREE" \
