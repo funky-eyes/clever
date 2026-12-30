@@ -1,5 +1,7 @@
 # Clever benchmark
 
+See the [MCP and LLM benchmark report](../docs/benchmarks/README.md) for throughput and latency comparisons, test conditions and data sources.
+
 Use this Java module for new Clever MCP performance measurements. It runs on GraalVM JDK 25 and uses Apache HttpClient Async for cleartext HTTP/1.1 and h2c prior knowledge, and Netty QUIC for certificate-verified HTTP/3. The [Spring AI fixture](../examples/mcp-benchmark-server/README.md) provides the synthetic tools and upstream counters.
 
 ## Gateway JVM configuration

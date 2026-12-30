@@ -33,7 +33,7 @@
 - [배포 패키지 및 런처](../distribution/README.md), [한국어 운영 가이드](guide/ko-KR/README.md), [서드파티 릴리스 무결성](GA_RELEASE_LEGAL_GATE.md).
 - [JVM 부하 검증 근거](JVM_LOAD_EVIDENCE.md)
 - [MCP 데이터 플레인](MCP_DATA_PLANE_DESIGN_REVIEW.md) 및 [공급자 간 연결 설계](SERVER_ASSOCIATION_PROVIDER_FENCE_DESIGN.md)
-- [MCP 부하 테스트 종합 보고서](benchmarks/README.ko-KR.md) 및 [측정 방법](../benchmark/README.md)
+- [MCP 및 LLM 벤치마크 보고서](benchmarks/README.ko-KR.md) 및 [측정 방법](../benchmark/README.md)
 - 운영과 범위: [지표](GATEWAY_METRICS.md), [스냅샷 섀도 모드](snapshot-shadow.md), [콘솔 검증](CONSOLE_PARITY_STATUS.md), [외부 Bearer 프로파일 제안](architecture/external-bearer-auth-profiles.md).
 
 ## 문서 유지보수 기준

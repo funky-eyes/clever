@@ -1,58 +1,90 @@
-# Clever MCP 压测汇总报告
+# Clever 网关性能报告
 
 [English](README.md) | 简体中文 | [日本語](README.ja-JP.md) | [한국어](README.ko-KR.md)
 
-<a id="mcp-http1-b1-2026-12-30"></a>
+**2026-12-30** · [MCP](#mcp-comparison) · [LLM](#llm-comparison) · [MCP CSV](results/2026-12-30/mcp.csv) · [LLM CSV](results/2026-12-30/llm.csv)
 
-## Clever MCP HTTP/1.1 复测 · B1（2026-12-30）
+> Clever 使用 0.4.0-SNAPSHOT。MCP 竞品数据来自 11 月 29 日实测，LLM 竞品数据由 BerriAI 发布。各组环境和功能配置不同。
 
-B1 为优化后首轮，两个方法各完成 50 万笔，零错误。合并优化后的两轮，list 为 4,849.8 QPS，call 为 1,997.8 QPS。
+<a id="mcp-comparison"></a>
 
-| B1 方法 | QPS | 客户端均值 / P99 / P99.9（ms） | 网关自身均值 / P99 / P99.9（ms） | 上游往返均值（ms） | 上游执行次数 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `tools/list` | 4,911.9 | 0.812 / 2.435 / 7.198 | 0.376 / 1.290 / 4.635 | 0.000 | 0 |
-| `tools/call` | 1,995.0 | 2.004 / 5.040 / 11.018 | 0.547 / 1.244 / 3.680 | 0.966 | 500,000 |
+## MCP 吞吐与客户端延迟
+
+HTTP/1.1 四并发。Clever 的两种方法各完成 50 万次请求，零错误。
+
+![每秒成功请求数。Clever、AISIX、Context Forge 的 list 分别为 4,911.9、1,337.2、43.5，call 分别为 1,995.0、1,480.0、33.7。](../images/benchmarks/mcp-throughput-2026-12-30.svg)
+
+| 网关 | 方法 | 成功 / 错误 | 成功 QPS | 客户端 P99 / P99.9（ms） | 平均核数 | 平均内存（MiB） |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **Clever** | `list` | 500,000 / 0 | **4,911.9** | 2.435 / 7.198 | 1.558 | 1,464.4 |
+| AISIX 1.11.0 | `list` | 500,000 / 0 | 1,337.2 | 9.290 / 18.309 | 0.705 | 52.0 |
+| IBM Context Forge 1.1.1 | `list` | 49,998 / 2 | 43.5 | 421.880 / 542.067 | 1.071 | 815.0 |
+| **Clever** | `call` | 500,000 / 0 | **1,995.0** | 5.040 / 11.018 | 1.364 | 1,581.0 |
+| AISIX 1.11.0 | `call` | 500,000 / 0 | 1,480.0 | 7.501 / 14.717 | 0.865 | 52.9 |
+| IBM Context Forge 1.1.1 | `call` | 10,000 / 0 | 33.7 | 516.938 / 713.965 | 1.262 | 807.0 |
+
+扣除上游等待后，Clever 网关自身 P99 / P99.9 分别为 **1.290 / 4.635 ms**（列表）和 **1.244 / 3.680 ms**（调用）。
+
+<details>
+<summary>MCP 测试条件与数据来源</summary>
+
+Clever 在 k3s 上使用 2 核、4 GiB、GraalVM JDK 25、G1、H2 和 `memory` 鉴权。列表返回 4 个工具，调用使用 Spring AI 即时响应工具。压测器使用 Apache HttpClient 5.6.5，11 月使用 Reactor Netty，预热和上游网络路径也有差异。
+
+表中延迟包含网络往返及上游等待。CPU 和内存均按容器统计，Clever 采样 cgroup v2，历史数据来自 cAdvisor。AISIX 的平均内存更低，call 每核吞吐也更高（1,711 对 1,462 QPS）。Context Forge 缩短了测试窗口，list 有 2 次传输错误。
 
 网关自身耗时从请求头解码完成算到响应写完，逐笔扣除上游等待后取分位数。客户端计时包含完整往返。call 正式窗口内，Spring AI 记录 50 万次 HTTP 分派和 50 万次 `immediate` 执行。list 返回四个工具，未调用上游。
 
-| B1 方法 | JVM 平均占核 | 平均 / 峰值 RSS（MiB） | G1 暂停次数 | 累计 / 最长暂停（ms） | CFS 限流周期占比 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `tools/list` | 1.539 | 321.8 / 338.1 | 441 | 711.53 / 21.08 | 0.098% |
-| `tools/call` | 1.345 | 320.1 / 344.7 | 1,105 | 2,009.53 / 29.48 | 0.000% |
-
-### ABBA 交叉压测 · 按版本合并
-
-A 为优化前基线，B 为本次请求路径优化版。
-
-| 合并轮次 | QPS | JVM 平均占核 | 平均 RSS（MiB） | G1 暂停合计（ms） | 网关自身 P99 / P99.9（ms） |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| A · `tools/list` | 4,465.1 | 1.621 | 347.1 | 1,881.2 | 1.445 / 5.526 |
-| B · `tools/list` | 4,849.8 | 1.555 | 320.9 | 1,440.3 | 1.383 / 4.668 |
-| A · `tools/call` | 1,886.6 | 1.375 | 350.7 | 3,555.4 | 1.386 / 3.683 |
-| B · `tools/call` | 1,997.8 | 1.339 | 326.6 | 3,696.5 | 1.215 / 3.513 |
-
-按 A1 → B1 → B2 → A2 顺序测试，每轮重启网关和压测器。每个版本各方法合计 100 万笔，零错误。QPS 为成功总数除以正式总秒数，分位数从合并后的逐笔样本计算。list 和 call 吞吐分别提高 8.62% 和 5.89%。call 累计暂停增加 3.97%，其中 B1 出现一次 29.48 ms 的 G1 Remark 暂停。
-
-<details>
-<summary>测试条件与产物摘要</summary>
-
-k3s 三台节点均运行 GraalVM JDK 25。网关绑定 CPU 0–1，限额 2 核 / 4 GiB，使用 G1、`-Xmx1300m`，省略 `-Xms`，开启 H2、`memory` 授权和委派 API 令牌。压测器绑定 CPU 1–3（限额 4 核 / 1 GiB），Spring AI 绑定 CPU 2–3（限额 2 核 / 2 GiB）。CPU 与 RSS 均取自网关 JVM 进程。
-
-Apache HttpClient 5.6.5 压测器采用四并发闭环。先分别预热 list 和 call 各 15,000 笔，带认证访问 `/metrics` 8 次，等待 5 秒。再分别在各自正式窗口前额外预热 list 12 万笔、call 7.5 万笔。B1 正式测量时间为北京时间 15:06–15:13。
-
-两个测试包使用相同的计时改动，由单独的压测器控制测量窗口。下方链接指向两版生产源码。压测后仅补充了测试。[11 月三方对比](#java-comparison-500k) 的压测客户端和预热方式与本轮不同。AISIX 和 Context Forge 沿用历史记录，未参与本轮复测。结果仅代表所测负载。
-
-[A · c76a64844](https://github.com/funky-eyes/clever/commit/c76a64844d1270a5cd43883f0459b83d0b94f1db) → [B · 9f3275872](https://github.com/funky-eyes/clever/commit/9f3275872175794c103b73ab5ff1dca51fc32474)
-
-| 产物 | SHA-256 |
-| --- | ---: |
-| A · Gateway JAR | `2a55f730c56a99f287a0c41da021b84890cb6324c36cff5127a47047a94e4041` |
-| B · Gateway JAR | `1733227ce39f87a045ebbc5ddfe0e5092ddd87290c99101af59fbbee743efb34` |
-| clever-benchmark.jar | `41360d3b6a904ff350f81cd17933b7c5696feb9c2f943c3ec55ced5a4f2e97c4` |
-| BenchmarkMain.class | `1030deb1a72feabd86e64c0c605b04e11788dbc2eae8b32a1741ddbd79ff486f` |
-| Spring AI JAR | `662d14fad7bcd9f5fc63047b5241dee937f8c7564d46d9df458a127d50de9b07` |
+[Clever 9f3275872](https://github.com/funky-eyes/clever/commit/9f3275872175794c103b73ab5ff1dca51fc32474) · [11 月同场对比](#java-comparison-500k) · [三方测试拓扑](#java-comparison-topology)
 
 </details>
+
+<a id="llm-comparison"></a>
+
+## LLM 客户端增量延迟 · 100 RPS
+
+图中只展示成功率 100% 的网关，表中列出全部结果。增量表示经网关转发相对直连增加的延迟。
+
+![成功率 100% 的四组客户端增量 P50 与 P99。Clever 为 3.29 和 22.40 毫秒。](../images/benchmarks/llm-overhead-2026-12-30.svg)
+
+| 网关 | 成功率 | 增量 P50（ms） | 增量 P99（ms） | 平均核数 | 峰值内存（MiB） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| LiteLLM Rust | 100% | 0.40 | 0.90 | 0.260 | 659 |
+| Bifrost 2.3.0 | 100% | 1.20 | 4.40 | 0.840 | 5,307 |
+| Portkey 1.15.2 | 100% | 1.80 | 4.70 | 0.780 | 743 |
+| **Clever** | 100% | 3.29 | **22.40** | 0.640 | 2,268 |
+| LiteLLM Python | 29.3% | 56,914.80 | 173,336.20 | 3.860 | 16,076 |
+
+Clever、LiteLLM 和 Bifrost 均启用鉴权、预算和限流。Portkey 仅启用负载均衡和重试。
+
+<a id="llm-features"></a>
+
+<details>
+<summary>LLM 功能配置、计时方法与数据来源</summary>
+
+Chat 和 Messages 各约一半，约半数请求为流式。输入 1 万至 5 万 token，模拟上游等待 1 至 5 秒。
+
+Clever 运行在 k3s 单副本，4 核、2,800 MiB，正式测量 90 秒。公开组每个网关为 4 核、16 GiB，测量 300 秒。LiteLLM Python 仅 29.3% 请求成功，不用它计算延迟倍数。
+
+**客户端增量**　每笔请求先扣除模拟上游的计划时长，再分别计算经过网关和直连上游的 P99。两组各 9,000 笔，差值为 **32.16 − 9.76 = 22.40 ms**。这个口径仍会受到客户端和网络抖动的影响。
+
+BerriAI 将 LiteLLM 和 Bifrost 的测试配置标为 `full`，将 Portkey 标为 `none`。各产品的校验范围见下表。
+
+| 项目 | Clever | LiteLLM Rust / Python | Bifrost |
+| --- | --- | --- | --- |
+| 密钥与预算 | 1,000 个委托令牌。调用方、团队、团队成员预算 | 1,000 个虚拟密钥。密钥、用户、团队、成员预算 | 1,000 个虚拟密钥。密钥、团队、客户预算 |
+| 速率与并发 | 调用方、团队、成员、目标的 RPM 和 TPM。每调用方并发上限 1,000 | 各预算层级及部署的 RPM 和 TPM，动态限流和单密钥并发限制 | 密钥、团队、客户、模型的 RPM 和 TPM。未启用动态限流或单密钥并发限制 |
+| 路由 | 每模型轮询 3 个目标，最多切换 2 次。失败 3 次后冷却 30 秒 | 4 个部署随机分流，重试 2 次。失败 3 次后冷却 30 秒 | 4 个部署，重试 2 次，无冷却 |
+| 计费与观测 | PostgreSQL 用量记录、采集 `/metrics`、向 S3 兼容服务导出用量 | PostgreSQL 支出记录、Prometheus、S3 请求日志 | 自有日志存储与预算、遥测插件、S3 日志 |
+| 请求头 | 发送了相同的测试头。模拟上游四项计数为空，无法确认等效处理 | 转发、移除、提取计费元数据和注入团队信息 | 过滤和记录请求头，未注入团队信息 |
+
+RPM 和 TPM 分别为每分钟请求数和 token 数。限额高于测试负载。Clever 配置了 100 名用户、10 个团队、20 组模型和 60 个目标，公开组使用 80 个部署。用量导出与请求日志的内容和开销不同。
+
+[Clever d7d9d02dc](https://github.com/funky-eyes/clever/commit/d7d9d02dc38f37a7e1f0c6fb8a993c4f1418c94b) · [BerriAI sweep.csv](https://github.com/BerriAI/ai-gateway-bench/blob/44365ca99307c2fde47c7ca0aa5e17c1665dcf38/results/better-benchmarks/sweep.csv) · [BerriAI 功能清单](https://github.com/BerriAI/ai-gateway-bench/blob/44365ca99307c2fde47c7ca0aa5e17c1665dcf38/gateways/full-features/README.md#L29-L49) · [Better Benchmarks](https://docs.litellm.ai/blog/better-benchmarks#general-benchmarks)
+
+</details>
+
+<details>
+<summary>历史压测（2026 年 11 月）</summary>
 
 <a id="java-comparison-500k"></a>
 
@@ -210,3 +242,5 @@ k3s 版本和 A、B、C 节点配置见[网关对比拓扑](#java-comparison-top
 | client | 0.878 | 307 / 375 MiB | 0.000% |
 
 延迟汇总 60 个窗口的全部成功响应。内存按容器 cgroup 每 5 秒采样，包含文件内存。CFS 为触发限流的调度周期占比。Gateway B 内存峰值触到 2 GiB 限额，期间零 OOM，JVM 堆前后半小时均值分别为 588 和 587 MiB。
+
+</details>

@@ -33,7 +33,7 @@
 - [配布物とランチャー](../distribution/README.md), [日本語運用ガイド](guide/ja-JP/README.md), [サードパーティのリリース整合性](GA_RELEASE_LEGAL_GATE.md).
 - [JVM 負荷検証の根拠](JVM_LOAD_EVIDENCE.md)
 - [MCP データプレーン](MCP_DATA_PLANE_DESIGN_REVIEW.md)と[プロバイダー間の関連付けの設計](SERVER_ASSOCIATION_PROVIDER_FENCE_DESIGN.md)
-- [MCP ベンチマーク報告書](benchmarks/README.ja-JP.md)と[測定手順](../benchmark/README.md)
+- [MCP と LLM のベンチマークレポート](benchmarks/README.ja-JP.md)と[測定手順](../benchmark/README.md)
 - 運用と対象範囲：[メトリクス](GATEWAY_METRICS.md)、[スナップショットのシャドーモード](snapshot-shadow.md)、[コンソール受け入れ](CONSOLE_PARITY_STATUS.md)、[外部 Bearer プロファイル案](architecture/external-bearer-auth-profiles.md)。
 
 ## 文書の保守基準

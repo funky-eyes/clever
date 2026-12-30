@@ -1,58 +1,90 @@
-# Clever MCP benchmark report
+# Clever gateway benchmarks
 
 English | [简体中文](README.zh-CN.md) | [日本語](README.ja-JP.md) | [한국어](README.ko-KR.md)
 
-<a id="mcp-http1-b1-2026-12-30"></a>
+**2026-12-30** · [MCP](#mcp-comparison) · [LLM](#llm-comparison) · [MCP CSV](results/2026-12-30/mcp.csv) · [LLM CSV](results/2026-12-30/llm.csv)
 
-## Clever MCP on HTTP/1.1 · B1 (2026-12-30)
+> Clever ran version 0.4.0-SNAPSHOT. MCP references come from our November 29 measurements and LLM references from BerriAI. Environments and feature settings differ.
 
-B1 was the first optimized run. Both methods completed 500,000 requests with zero errors. The two optimized runs together reached 4,849.8 QPS for list and 1,997.8 QPS for call.
+<a id="mcp-comparison"></a>
 
-| B1 method | QPS | Client mean / P99 / P99.9 (ms) | Gateway mean / P99 / P99.9 (ms) | Mean upstream RTT (ms) | Upstream calls |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `tools/list` | 4,911.9 | 0.812 / 2.435 / 7.198 | 0.376 / 1.290 / 4.635 | 0.000 | 0 |
-| `tools/call` | 1,995.0 | 2.004 / 5.040 / 11.018 | 0.547 / 1.244 / 3.680 | 0.966 | 500,000 |
+## MCP throughput and client latency
+
+Four concurrent HTTP/1.1 requests. Clever completed 500,000 requests per method with zero errors.
+
+![Successful list and call requests per second. Clever reached 4,911.9 and 1,995.0, AISIX 1,337.2 and 1,480.0, Context Forge 43.5 and 33.7.](../images/benchmarks/mcp-throughput-2026-12-30.svg)
+
+| Gateway | Method | OK / errors | Successful QPS | Client P99 / P99.9 (ms) | Mean cores | Mean MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **Clever** | `list` | 500,000 / 0 | **4,911.9** | 2.435 / 7.198 | 1.558 | 1,464.4 |
+| AISIX 1.11.0 | `list` | 500,000 / 0 | 1,337.2 | 9.290 / 18.309 | 0.705 | 52.0 |
+| IBM Context Forge 1.1.1 | `list` | 49,998 / 2 | 43.5 | 421.880 / 542.067 | 1.071 | 815.0 |
+| **Clever** | `call` | 500,000 / 0 | **1,995.0** | 5.040 / 11.018 | 1.364 | 1,581.0 |
+| AISIX 1.11.0 | `call` | 500,000 / 0 | 1,480.0 | 7.501 / 14.717 | 0.865 | 52.9 |
+| IBM Context Forge 1.1.1 | `call` | 10,000 / 0 | 33.7 | 516.938 / 713.965 | 1.262 | 807.0 |
+
+Excluding upstream time, Clever’s internal P99 / P99.9 was **1.290 / 4.635 ms** for list and **1.244 / 3.680 ms** for call.
+
+<details>
+<summary>MCP test conditions and sources</summary>
+
+Clever ran on k3s with 2 cores, 4 GiB, GraalVM JDK 25, G1, H2 and `memory` authorization. List returned four tools. Call invoked a Spring AI tool with an immediate response. The load generator used Apache HttpClient 5.6.5. The November runs used Reactor Netty, a different warm-up and a different upstream network path.
+
+Client timing includes network and upstream waits. CPU and memory cover the container, sampled via cgroup v2 for Clever and cAdvisor for the references. AISIX used less memory and served more calls per core (1,711 vs 1,462 QPS). Context Forge ran shorter samples and recorded two list transport errors.
 
 Gateway time runs from decoded request headers to response write completion. We subtracted each request’s upstream wait before computing percentiles. The client measured the whole round trip. Spring AI recorded 500,000 HTTP dispatches and 500,000 executions of `immediate` during call. The four-tool list required no upstream dispatch.
 
-| B1 method | Mean JVM cores | Mean / peak RSS (MiB) | G1 pauses | Total / max pause (ms) | CFS throttled periods |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `tools/list` | 1.539 | 321.8 / 338.1 | 441 | 711.53 / 21.08 | 0.098% |
-| `tools/call` | 1.345 | 320.1 / 344.7 | 1,105 | 2,009.53 / 29.48 | 0.000% |
-
-### ABBA crossover · pooled by version
-
-A is the baseline and B includes the request-path optimizations.
-
-| Pooled runs | QPS | Mean JVM cores | Mean RSS (MiB) | G1 pause total (ms) | Gateway P99 / P99.9 (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| A · `tools/list` | 4,465.1 | 1.621 | 347.1 | 1,881.2 | 1.445 / 5.526 |
-| B · `tools/list` | 4,849.8 | 1.555 | 320.9 | 1,440.3 | 1.383 / 4.668 |
-| A · `tools/call` | 1,886.6 | 1.375 | 350.7 | 3,555.4 | 1.386 / 3.683 |
-| B · `tools/call` | 1,997.8 | 1.339 | 326.6 | 3,696.5 | 1.215 / 3.513 |
-
-We ran A1 → B1 → B2 → A2, with a fresh gateway and load generator for each run. Each version completed 1,000,000 requests per method with zero errors. We divided total successes by total measured seconds and calculated percentiles from pooled samples. Throughput rose 8.62% for list and 5.89% for call. Total call pause time rose 3.97%, including a 29.48 ms G1 remark pause in B1.
-
-<details>
-<summary>Measurement conditions and artifact hashes</summary>
-
-The three k3s nodes ran GraalVM JDK 25. The gateway used CPUs 0–1, a 2 CPU / 4 GiB limit, G1, `-Xmx1300m`, no explicit `-Xms`, H2, `memory` authorization and a delegated API token. The load generator used CPUs 1–3 (4 CPU / 1 GiB limit). Spring AI used CPUs 2–3 (2 CPU / 2 GiB limit). CPU figures cover the JVM process and RSS is its sampled resident memory.
-
-The Apache HttpClient 5.6.5 driver used four closed-loop workers. We warmed each method with 15,000 requests, fetched authenticated `/metrics` eight times, then waited five seconds. An extra 120,000 list and 75,000 call requests preceded their respective timed windows. B1 ran at 07:06–07:13 UTC.
-
-Both test JARs used the same timing instrumentation and a separately controlled driver. The commits identify the production code. Only tests changed after measurement. The [November comparison](#java-comparison-500k) used a different client and warmup. AISIX and Context Forge were not rerun. These measurements describe this workload only.
-
-[A · c76a64844](https://github.com/funky-eyes/clever/commit/c76a64844d1270a5cd43883f0459b83d0b94f1db) → [B · 9f3275872](https://github.com/funky-eyes/clever/commit/9f3275872175794c103b73ab5ff1dca51fc32474)
-
-| Artifact | SHA-256 |
-| --- | ---: |
-| A · Gateway JAR | `2a55f730c56a99f287a0c41da021b84890cb6324c36cff5127a47047a94e4041` |
-| B · Gateway JAR | `1733227ce39f87a045ebbc5ddfe0e5092ddd87290c99101af59fbbee743efb34` |
-| clever-benchmark.jar | `41360d3b6a904ff350f81cd17933b7c5696feb9c2f943c3ec55ced5a4f2e97c4` |
-| BenchmarkMain.class | `1030deb1a72feabd86e64c0c605b04e11788dbc2eae8b32a1741ddbd79ff486f` |
-| Spring AI JAR | `662d14fad7bcd9f5fc63047b5241dee937f8c7564d46d9df458a127d50de9b07` |
+[Clever 9f3275872](https://github.com/funky-eyes/clever/commit/9f3275872175794c103b73ab5ff1dca51fc32474) · [November comparison](#java-comparison-500k) · [Test topology](#java-comparison-topology)
 
 </details>
+
+<a id="llm-comparison"></a>
+
+## LLM client overhead at 100 RPS
+
+The chart shows only gateways with 100% success. The table includes every run. Overhead measures the extra latency compared with direct requests.
+
+![P50 and P99 overhead for the four runs with 100% success. Clever measured 3.29 and 22.40 ms.](../images/benchmarks/llm-overhead-2026-12-30.svg)
+
+| Gateway | Success | P50 added (ms) | P99 added (ms) | Mean cores | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| LiteLLM Rust | 100% | 0.40 | 0.90 | 0.260 | 659 |
+| Bifrost 2.3.0 | 100% | 1.20 | 4.40 | 0.840 | 5,307 |
+| Portkey 1.15.2 | 100% | 1.80 | 4.70 | 0.780 | 743 |
+| **Clever** | 100% | 3.29 | **22.40** | 0.640 | 2,268 |
+| LiteLLM Python | 29.3% | 56,914.80 | 173,336.20 | 3.860 | 16,076 |
+
+Clever, LiteLLM and Bifrost ran with authentication, budgets and rate limits. Portkey ran with load balancing and retries only.
+
+<a id="llm-features"></a>
+
+<details>
+<summary>LLM features, timing and sources</summary>
+
+Chat and Messages split the workload roughly evenly. About half the requests streamed. Inputs ranged from 10,000 to 50,000 tokens with a planned 1–5 second upstream delay.
+
+Clever ran for 90 seconds on one k3s replica with 4 cores and 2,800 MiB. Each published reference ran for 300 seconds with 4 cores and 16 GiB. Only 29.3% of LiteLLM Python requests succeeded, so its latency is unsuitable for a speedup ratio.
+
+**Client overhead.** Subtract the planned mock duration from each request. Compute P99 separately for 9,000 requests through Clever and 9,000 direct requests. The difference is **32.16 − 9.76 = 22.40 ms**. Client and network jitter affect this measure.
+
+BerriAI calls its LiteLLM and Bifrost configurations `full` and its Portkey configuration `none`. The scope of each check varies by gateway.
+
+| Feature | Clever | LiteLLM Rust / Python | Bifrost |
+| --- | --- | --- | --- |
+| Keys and budgets | 1,000 delegated tokens. Caller, team and member budgets | 1,000 virtual keys. Key, user, team and member budgets | 1,000 virtual keys. Key, team and customer budgets |
+| Limits | RPM and TPM per caller, team, member and target. Up to 1,000 concurrent requests per caller | RPM and TPM per budget scope and deployment, dynamic limiting and per-key concurrency | RPM and TPM per key, team, customer and model. No dynamic or per-key concurrency limit |
+| Routing | Round robin over 3 targets per model, up to 2 fallbacks. 30 s cooldown after 3 failures | Shuffle across 4 deployments, 2 retries. 30 s cooldown after 3 failures | 4 deployments, 2 retries, no cooldown |
+| Accounting and telemetry | PostgreSQL usage records, `/metrics` and usage exports to an S3-compatible sink | PostgreSQL spend logs, Prometheus and S3 request logs | Own log and budget stores, telemetry plugin and S3 logs |
+| Request headers | Sent the Rust test headers. All four mock counters were empty, so matching hook behavior is unverified | Forward, strip, extract spend metadata and add team identity | Filter and log headers without injecting a team header |
+
+RPM and TPM limit requests and tokens per minute. Thresholds exceeded the offered load. Clever had 100 users, 10 teams, 20 model groups and 60 targets. The public runs had 80 deployments. Usage exports and request logs carry different payloads.
+
+[Clever d7d9d02dc](https://github.com/funky-eyes/clever/commit/d7d9d02dc38f37a7e1f0c6fb8a993c4f1418c94b) · [BerriAI sweep.csv](https://github.com/BerriAI/ai-gateway-bench/blob/44365ca99307c2fde47c7ca0aa5e17c1665dcf38/results/better-benchmarks/sweep.csv) · [BerriAI configuration matrix](https://github.com/BerriAI/ai-gateway-bench/blob/44365ca99307c2fde47c7ca0aa5e17c1665dcf38/gateways/full-features/README.md#L29-L49) · [Better Benchmarks](https://docs.litellm.ai/blog/better-benchmarks#general-benchmarks)
+
+</details>
+
+<details>
+<summary>Earlier benchmarks (November 2026)</summary>
 
 <a id="java-comparison-500k"></a>
 
@@ -210,3 +242,5 @@ The first minute missed 23 arrivals due to generator scheduling delay. In minute
 | client | 0.878 | 307 / 375 MiB | 0.000% |
 
 Latency pools all successful responses over 60 windows. Memory is cgroup usage including file-backed charges, sampled every five seconds. CFS is the share of scheduler periods that experienced throttling. Gateway B touched 2 GiB with no OOM kills. Its average JVM heap was 588 MiB in the first half and 587 MiB in the second half.
+
+</details>

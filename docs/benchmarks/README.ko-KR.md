@@ -1,58 +1,90 @@
-# Clever MCP 부하 테스트 종합 보고서
+# Clever 게이트웨이 벤치마크
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja-JP.md) | 한국어
 
-<a id="mcp-http1-b1-2026-12-30"></a>
+**2026-12-30** · [MCP](#mcp-comparison) · [LLM](#llm-comparison) · [MCP CSV](results/2026-12-30/mcp.csv) · [LLM CSV](results/2026-12-30/llm.csv)
 
-## Clever MCP HTTP/1.1 재측정 · B1 (2026-12-30)
+> Clever 버전은 0.4.0-SNAPSHOT입니다. 다른 제품의 MCP 수치는 11월 29일 실측값이고 LLM 수치는 BerriAI 공개 자료입니다. 환경과 기능 설정이 다릅니다.
 
-B1은 최적화 후 첫 번째 측정입니다. 각 메서드에서 50만 건이 모두 성공했습니다. 최적화 후 두 회차를 합산하면 list는 4,849.8 QPS, call은 1,997.8 QPS입니다.
+<a id="mcp-comparison"></a>
 
-| B1 메서드 | QPS | 클라이언트 평균 / P99 / P99.9 (ms) | 게이트웨이 자체 평균 / P99 / P99.9 (ms) | 업스트림 평균 왕복 (ms) | 업스트림 실행 횟수 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `tools/list` | 4,911.9 | 0.812 / 2.435 / 7.198 | 0.376 / 1.290 / 4.635 | 0.000 | 0 |
-| `tools/call` | 1,995.0 | 2.004 / 5.040 / 11.018 | 0.547 / 1.244 / 3.680 | 0.966 | 500,000 |
+## MCP 처리량과 클라이언트 지연 시간
+
+HTTP/1.1 동시 요청 4개로 Clever는 각 메서드에서 50만 건을 오류 없이 처리했습니다.
+
+![목록 조회와 호출의 성공 QPS. Clever은 4,911.9와 1,995.0, AISIX는 1,337.2와 1,480.0, Context Forge는 43.5와 33.7입니다.](../images/benchmarks/mcp-throughput-2026-12-30.svg)
+
+| 게이트웨이 | 메서드 | 성공 / 오류 | 성공 QPS | 클라이언트 P99 / P99.9 (ms) | 평균 코어 수 | 평균 메모리 (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **Clever** | `list` | 500,000 / 0 | **4,911.9** | 2.435 / 7.198 | 1.558 | 1,464.4 |
+| AISIX 1.11.0 | `list` | 500,000 / 0 | 1,337.2 | 9.290 / 18.309 | 0.705 | 52.0 |
+| IBM Context Forge 1.1.1 | `list` | 49,998 / 2 | 43.5 | 421.880 / 542.067 | 1.071 | 815.0 |
+| **Clever** | `call` | 500,000 / 0 | **1,995.0** | 5.040 / 11.018 | 1.364 | 1,581.0 |
+| AISIX 1.11.0 | `call` | 500,000 / 0 | 1,480.0 | 7.501 / 14.717 | 0.865 | 52.9 |
+| IBM Context Forge 1.1.1 | `call` | 10,000 / 0 | 33.7 | 516.938 / 713.965 | 1.262 | 807.0 |
+
+업스트림 대기를 제외한 Clever 자체 P99 / P99.9는 목록 조회 **1.290 / 4.635 ms**, 호출 **1.244 / 3.680 ms**였습니다.
+
+<details>
+<summary>MCP 측정 조건 및 출처</summary>
+
+Clever는 k3s에서 2코어, 4 GiB, GraalVM JDK 25, G1, H2, `memory` 권한 검사를 사용했습니다. 목록은 도구 4개를 반환하고 호출은 Spring AI 즉시 응답 도구를 실행했습니다. 부하 생성에는 Apache HttpClient 5.6.5를 사용했습니다. 11월에는 Reactor Netty를 사용했으며 예열과 업스트림 네트워크 경로도 달랐습니다.
+
+지연 시간에는 네트워크 왕복과 업스트림 대기가 포함됩니다. CPU와 메모리는 컨테이너 단위로 Clever에서는 cgroup v2, 기존 자료에서는 cAdvisor로 측정했습니다. AISIX의 평균 메모리가 더 적고 호출 처리량은 코어당 1,711 QPS로 Clever의 1,462 QPS보다 높았습니다. Context Forge는 측정 구간이 짧았고 목록 조회 중 전송 오류 2건이 발생했습니다.
 
 게이트웨이 자체 지연 시간은 요청 헤더 디코딩 완료부터 응답 쓰기 완료까지의 시간에서 각 요청의 업스트림 대기 시간을 뺀 뒤 백분위수를 계산했습니다. 클라이언트는 전체 왕복 시간을 측정했습니다. call 측정 중 Spring AI에서 HTTP 전달 50만 건과 `immediate` 실행 50만 건을 확인했습니다. list는 업스트림 호출 없이 도구 4개를 반환했습니다.
 
-| B1 메서드 | JVM 평균 코어 수 | 평균 / 최대 RSS (MiB) | G1 중단 횟수 | 누적 / 최대 중단 (ms) | CFS 제한 주기 비율 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `tools/list` | 1.539 | 321.8 / 338.1 | 441 | 711.53 / 21.08 | 0.098% |
-| `tools/call` | 1.345 | 320.1 / 344.7 | 1,105 | 2,009.53 / 29.48 | 0.000% |
-
-### ABBA 교차 측정 · 버전별 집계
-
-A는 최적화 전 버전이고 B는 요청 경로를 최적화한 버전입니다.
-
-| 집계 대상 | QPS | JVM 평균 코어 수 | 평균 RSS (MiB) | G1 누적 중단 (ms) | 게이트웨이 자체 P99 / P99.9 (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| A · `tools/list` | 4,465.1 | 1.621 | 347.1 | 1,881.2 | 1.445 / 5.526 |
-| B · `tools/list` | 4,849.8 | 1.555 | 320.9 | 1,440.3 | 1.383 / 4.668 |
-| A · `tools/call` | 1,886.6 | 1.375 | 350.7 | 3,555.4 | 1.386 / 3.683 |
-| B · `tools/call` | 1,997.8 | 1.339 | 326.6 | 3,696.5 | 1.215 / 3.513 |
-
-A1 → B1 → B2 → A2 순서로 매회 게이트웨이와 부하 생성기를 다시 시작했습니다. 각 버전의 메서드별 100만 건이 모두 성공했습니다. QPS는 전체 성공 건수를 총 측정 시간으로 나누고 백분위수는 두 회차의 원본 표본을 합쳐 계산했습니다. list와 call 처리량은 각각 8.62%, 5.89% 증가했습니다. call의 누적 중단 시간은 3.97% 늘었고 B1에서 G1 Remark로 29.48 ms 동안 중단됐습니다.
-
-<details>
-<summary>측정 조건 및 해시</summary>
-
-k3s 노드 3대 모두 GraalVM JDK 25를 사용했습니다. 게이트웨이는 CPU 0–1에 고정했고 한도는 2 CPU / 4 GiB입니다. G1, `-Xmx1300m`, H2, `memory` 권한 검사와 위임 API 토큰을 사용하고 `-Xms`는 생략했습니다. 부하 생성기는 CPU 1–3(한도 4 CPU / 1 GiB), Spring AI는 CPU 2–3(한도 2 CPU / 2 GiB)에 고정했습니다. CPU와 RSS는 게이트웨이 JVM 프로세스를 기준으로 측정했습니다.
-
-Apache HttpClient 5.6.5로 동시성 4의 폐쇄 루프 부하를 생성했습니다. list와 call을 각각 15,000건 예열한 후 인증된 `/metrics` 요청을 8회 보내고 5초 기다렸습니다. 각 본 측정 직전에 list 12만 건과 call 7만 5천 건을 추가로 예열했습니다. B1 측정 시간은 07:06–07:13 UTC입니다.
-
-두 테스트 JAR에 동일한 시간 측정 코드를 추가하고 별도의 부하 생성기로 측정 구간을 제어했습니다. 아래 커밋은 프로덕션 코드에 해당하며 측정 후 테스트만 추가했습니다. [11월 비교](#java-comparison-500k)와는 부하 생성 클라이언트 및 예열 조건이 다릅니다. AISIX와 Context Forge는 이번에 다시 측정하지 않았습니다. 이 결과는 측정한 부하에만 적용됩니다.
-
-[A · c76a64844](https://github.com/funky-eyes/clever/commit/c76a64844d1270a5cd43883f0459b83d0b94f1db) → [B · 9f3275872](https://github.com/funky-eyes/clever/commit/9f3275872175794c103b73ab5ff1dca51fc32474)
-
-| 산출물 | SHA-256 |
-| --- | ---: |
-| A · Gateway JAR | `2a55f730c56a99f287a0c41da021b84890cb6324c36cff5127a47047a94e4041` |
-| B · Gateway JAR | `1733227ce39f87a045ebbc5ddfe0e5092ddd87290c99101af59fbbee743efb34` |
-| clever-benchmark.jar | `41360d3b6a904ff350f81cd17933b7c5696feb9c2f943c3ec55ced5a4f2e97c4` |
-| BenchmarkMain.class | `1030deb1a72feabd86e64c0c605b04e11788dbc2eae8b32a1741ddbd79ff486f` |
-| Spring AI JAR | `662d14fad7bcd9f5fc63047b5241dee937f8c7564d46d9df458a127d50de9b07` |
+[Clever 9f3275872](https://github.com/funky-eyes/clever/commit/9f3275872175794c103b73ab5ff1dca51fc32474) · [11월 비교](#java-comparison-500k) · [테스트 구성](#java-comparison-topology)
 
 </details>
+
+<a id="llm-comparison"></a>
+
+## LLM 클라이언트 추가 지연 시간 · 100 RPS
+
+그래프에는 성공률 100%인 제품만 표시하고 표에는 전체 결과를 담았습니다. 추가 지연은 직접 호출 대비 증가한 시간입니다.
+
+![성공률 100%인 네 그룹의 추가 지연 시간 P50과 P99. Clever는 3.29 ms와 22.40 ms입니다.](../images/benchmarks/llm-overhead-2026-12-30.svg)
+
+| 게이트웨이 | 성공률 | 추가 P50 (ms) | 추가 P99 (ms) | 평균 코어 수 | 최대 메모리 (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| LiteLLM Rust | 100% | 0.40 | 0.90 | 0.260 | 659 |
+| Bifrost 2.3.0 | 100% | 1.20 | 4.40 | 0.840 | 5,307 |
+| Portkey 1.15.2 | 100% | 1.80 | 4.70 | 0.780 | 743 |
+| **Clever** | 100% | 3.29 | **22.40** | 0.640 | 2,268 |
+| LiteLLM Python | 29.3% | 56,914.80 | 173,336.20 | 3.860 | 16,076 |
+
+Clever, LiteLLM, Bifrost는 인증, 예산 관리, 속도 제한을 사용했습니다. Portkey는 부하 분산과 재시도만 사용했습니다.
+
+<a id="llm-features"></a>
+
+<details>
+<summary>LLM 기능 설정, 측정 방법 및 출처</summary>
+
+Chat과 Messages를 거의 절반씩 섞었고 전체 요청 중 약 절반이 스트리밍이었습니다. 입력은 1만–5만 토큰이며 모의 업스트림에는 1–5초 지연을 설정했습니다.
+
+Clever는 k3s 단일 복제본에서 4코어, 2,800 MiB로 90초간 측정했습니다. 공개 결과는 각 4코어, 16 GiB로 300초간 측정했습니다. LiteLLM Python은 29.3%의 요청만 성공했으므로 지연 시간 배율 비교에서 제외합니다.
+
+**클라이언트 추가 지연**　요청별로 모의 업스트림의 예정 시간을 뺀 뒤 게이트웨이 경유와 직접 호출 각 9,000건에서 P99를 계산합니다. 그 차이는 **32.16 − 9.76 = 22.40 ms**입니다. 클라이언트와 네트워크 변동도 이 수치에 영향을 줍니다.
+
+BerriAI는 LiteLLM과 Bifrost의 설정을 `full`, Portkey의 설정을 `none`으로 표시합니다. 제품별 적용 범위는 아래 표와 같습니다.
+
+| 기능 | Clever | LiteLLM Rust / Python | Bifrost |
+| --- | --- | --- | --- |
+| 키와 예산 | 위임 토큰 1,000개. 호출자, 팀, 멤버 예산 | 가상 키 1,000개. 키, 사용자, 팀, 멤버 예산 | 가상 키 1,000개. 키, 팀, 고객 예산 |
+| 제한 | 호출자, 팀, 멤버, 대상별 RPM 및 TPM. 호출자당 동시 요청 1,000개 | 각 예산 단위와 배포별 RPM 및 TPM, 동적 제한과 키별 동시 요청 제한 | 키, 팀, 고객, 모델별 RPM 및 TPM. 동적 제한과 키별 동시 요청 제한 없음 |
+| 라우팅 | 모델별 대상 3개를 순환하며 최대 2회 전환. 3회 실패 시 30초 대기 | 배포 4개에 무작위 분산, 재시도 2회. 3회 실패 시 30초 대기 | 배포 4개, 재시도 2회, 대기 시간 없음 |
+| 과금과 관측 | PostgreSQL 사용량 기록, `/metrics` 수집, S3 호환 서비스로 사용량 내보내기 | PostgreSQL 지출 기록, Prometheus, S3 요청 로그 | 자체 로그 및 예산 저장소, 텔레메트리 플러그인, S3 로그 |
+| 요청 헤더 | Rust 테스트 헤더를 전송했으나 모의 업스트림의 4개 카운터가 비어 있어 동등한 처리 여부 미확인 | 전달, 제거, 지출 메타데이터 추출 및 팀 정보 추가 | 헤더 필터링과 기록. 팀 정보 미추가 |
+
+RPM과 TPM은 각각 분당 요청 수와 토큰 수입니다. 한도는 테스트 부하보다 높게 설정했습니다. Clever는 사용자 100명, 팀 10개, 모델 그룹 20개, 대상 60개를 구성했고 공개 그룹은 배포 80개를 사용했습니다. 사용량 내보내기와 요청 로그는 기록 내용이 다릅니다.
+
+[Clever d7d9d02dc](https://github.com/funky-eyes/clever/commit/d7d9d02dc38f37a7e1f0c6fb8a993c4f1418c94b) · [BerriAI sweep.csv](https://github.com/BerriAI/ai-gateway-bench/blob/44365ca99307c2fde47c7ca0aa5e17c1665dcf38/results/better-benchmarks/sweep.csv) · [BerriAI 기능 목록](https://github.com/BerriAI/ai-gateway-bench/blob/44365ca99307c2fde47c7ca0aa5e17c1665dcf38/gateways/full-features/README.md#L29-L49) · [Better Benchmarks](https://docs.litellm.ai/blog/better-benchmarks#general-benchmarks)
+
+</details>
+
+<details>
+<summary>이전 벤치마크(2026년 11월)</summary>
 
 <a id="java-comparison-500k"></a>
 
@@ -210,3 +242,5 @@ k3s 버전과 노드 A/B/C의 사양은 [비교 시험 토폴로지](#java-compa
 | client | 0.878 | 307 / 375 MiB | 0.000% |
 
 지연은 60개 구간의 성공 응답을 합산했습니다. 메모리는 파일 메모리를 포함한 컨테이너 cgroup을 5초마다 샘플링했습니다. CFS는 스로틀링이 발생한 주기의 비율입니다. Gateway B는 2 GiB 한도에 도달했으며 OOM kill이 없었습니다. 평균 JVM 힙은 전반 588 MiB, 후반 587 MiB였습니다.
+
+</details>

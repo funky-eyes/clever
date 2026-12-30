@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="394" viewBox="0 0 1040 394" role="img" aria-labelledby="title desc">
+  <title id="title">LLM client overhead</title>
+  <desc id="desc">100 requests per second. Only samples with 100% success are plotted. Configurations and memory limits differ. The table includes LiteLLM Python at 29.3% success.</desc>
+  <rect width="1040" height="394" rx="15" fill="#f6f8fa"/>
+  <g font-family="Inter, Arial, Helvetica, sans-serif" fill="#142638">
+    <text x="26" y="41" font-size="24" font-weight="700" fill="#142638" text-anchor="start">LLM client overhead</text>
+    <text x="1012" y="40" font-size="17" font-weight="600" fill="#415974" text-anchor="end">ms · lower is better</text>
+    <path d="M24 61 L1016 61" fill="none" stroke="#d3dce3"/>
+    <text x="26" y="96" font-size="16" font-weight="600" fill="#465c71" text-anchor="start">100 RPS · 100% success</text>
+    <text x="246" y="97" font-size="20" font-weight="700" fill="#142638" text-anchor="start">P50</text>
+    <path d="M246 133 L246 377" fill="none" stroke="#b1c1d0"/>
+    <text x="246" y="122" font-size="14" font-weight="500" fill="#52687d" text-anchor="start">0</text>
+    <path d="M377 133 L377 377" fill="none" stroke="#dce4eb"/>
+    <text x="377" y="122" font-size="14" font-weight="500" fill="#52687d" text-anchor="middle">2</text>
+    <path d="M508 133 L508 377" fill="none" stroke="#dce4eb"/>
+    <text x="508" y="122" font-size="14" font-weight="500" fill="#52687d" text-anchor="middle">4</text>
+    <text x="650" y="97" font-size="20" font-weight="700" fill="#142638" text-anchor="start">P99</text>
+    <path d="M650 133 L650 377" fill="none" stroke="#b1c1d0"/>
+    <text x="650" y="122" font-size="14" font-weight="500" fill="#52687d" text-anchor="start">0</text>
+    <path d="M781 133 L781 377" fill="none" stroke="#dce4eb"/>
+    <text x="781" y="122" font-size="14" font-weight="500" fill="#52687d" text-anchor="middle">12</text>
+    <path d="M912 133 L912 377" fill="none" stroke="#dce4eb"/>
+    <text x="912" y="122" font-size="14" font-weight="500" fill="#52687d" text-anchor="middle">24</text>
+    <path d="M622 79 L622 374" fill="none" stroke="#d3dce3"/>
+    <text x="26" y="159" font-size="19" font-weight="700" fill="#142638" text-anchor="start">LiteLLM Rust</text>
+    <text x="26" y="179" font-size="14" font-weight="500" fill="#4a5d70" text-anchor="start">Auth · budgets · rate limits</text>
+    <rect x="246" y="150" width="26.200" height="21" rx="3.00" fill="#506e96"/>
+    <text x="606" y="167" font-size="19" font-weight="700" fill="#1d3146" text-anchor="end">0.40</text>
+    <rect x="650" y="150" width="9.825" height="21" rx="3.00" fill="#506e96"/>
+    <text x="1010" y="167" font-size="19" font-weight="700" fill="#1d3146" text-anchor="end">0.90</text>
+    <text x="26" y="221" font-size="19" font-weight="700" fill="#142638" text-anchor="start">Bifrost</text>
+    <text x="26" y="241" font-size="14" font-weight="500" fill="#4a5d70" text-anchor="start">Auth · budgets · rate limits</text>
+    <rect x="246" y="212" width="78.600" height="21" rx="3.00" fill="#506e96"/>
+    <text x="606" y="229" font-size="19" font-weight="700" fill="#1d3146" text-anchor="end">1.20</text>
+    <rect x="650" y="212" width="48.033" height="21" rx="3.00" fill="#506e96"/>
+    <text x="1010" y="229" font-size="19" font-weight="700" fill="#1d3146" text-anchor="end">4.40</text>
+    <text x="26" y="283" font-size="19" font-weight="700" fill="#142638" text-anchor="start">Portkey</text>
+    <text x="26" y="303" font-size="14" font-weight="500" fill="#4a5d70" text-anchor="start">Load balancing · retries</text>
+    <rect x="246" y="274" width="117.900" height="21" rx="3.00" fill="#506e96"/>
+    <text x="606" y="291" font-size="19" font-weight="700" fill="#1d3146" text-anchor="end">1.80</text>
+    <rect x="650" y="274" width="51.308" height="21" rx="3.00" fill="#506e96"/>
+    <text x="1010" y="291" font-size="19" font-weight="700" fill="#1d3146" text-anchor="end">4.70</text>
+    <text x="26" y="345" font-size="19" font-weight="700" fill="#006754" text-anchor="start">Clever</text>
+    <text x="26" y="365" font-size="14" font-weight="500" fill="#4a5d70" text-anchor="start">Auth · budgets · rate limits</text>
+    <rect x="246" y="336" width="215.495" height="21" rx="3.00" fill="#007861"/>
+    <text x="606" y="353" font-size="19" font-weight="700" fill="#006754" text-anchor="end">3.29</text>
+    <rect x="650" y="336" width="244.533" height="21" rx="3.00" fill="#007861"/>
+    <text x="1010" y="353" font-size="19" font-weight="700" fill="#006754" text-anchor="end">22.40</text>
+  </g>
+</svg>

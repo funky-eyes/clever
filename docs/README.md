@@ -33,7 +33,7 @@
 - [Distribution and launcher](../distribution/README.md), [five-language operator guides](guide/README.md), and [third-party release integrity](GA_RELEASE_LEGAL_GATE.md).
 - [JVM load evidence](JVM_LOAD_EVIDENCE.md)
 - [MCP data plane](MCP_DATA_PLANE_DESIGN_REVIEW.md) and [cross-provider association design](SERVER_ASSOCIATION_PROVIDER_FENCE_DESIGN.md)
-- [MCP benchmark report](benchmarks/README.md) and [benchmark instructions](../benchmark/README.md)
+- [MCP and LLM benchmark report](benchmarks/README.md) and [benchmark instructions](../benchmark/README.md)
 - Detailed operation and scope: [metrics](GATEWAY_METRICS.md), [snapshot shadow mode](snapshot-shadow.md), [console acceptance](CONSOLE_PARITY_STATUS.md), and [external bearer profile proposal](architecture/external-bearer-auth-profiles.md).
 
 ## Documentation maintenance standard

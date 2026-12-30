@@ -33,7 +33,7 @@
 - [发行包与启动器](../distribution/README.md), [简体中文操作指南](guide/zh-CN/README.md), [第三方依赖发行完整性](GA_RELEASE_LEGAL_GATE.md).
 - [JVM 负载测试证据](JVM_LOAD_EVIDENCE.md)
 - [MCP 数据面](MCP_DATA_PLANE_DESIGN_REVIEW.md)与[跨提供方关联设计](SERVER_ASSOCIATION_PROVIDER_FENCE_DESIGN.md)
-- [MCP 压测汇总报告](benchmarks/README.zh-CN.md)与[压测操作指南](../benchmark/README.md)
+- [MCP 与 LLM 压测报告](benchmarks/README.zh-CN.md)与[压测操作指南](../benchmark/README.md)
 - 操作与范围细节：[指标](GATEWAY_METRICS.md)、[快照影子模式](snapshot-shadow.md)、[控制台验收](CONSOLE_PARITY_STATUS.md)、[外部 Bearer 方案](architecture/external-bearer-auth-profiles.md)。
 
 ## 文档维护标准
