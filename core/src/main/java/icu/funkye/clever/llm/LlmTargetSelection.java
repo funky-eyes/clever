@@ -9,6 +9,8 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 
@@ -24,12 +26,34 @@ final class LlmTargetSelection {
 
     private record Member(String providerId, int weight) {}
 
-    private record Pool(String modelId, long version, List<Member> members) {}
+    private record Pool(String modelId, long version, List<Member> members, int total, int hash) {
+        boolean matches(List<Route> routes) {
+            var first = routes.getFirst();
+            if (version != first.modelVersion()
+                    || !Objects.equals(modelId, first.modelId())
+                    || members.size() != routes.size()) return false;
+            for (int i = 0; i < members.size(); i++) {
+                var member = members.get(i);
+                var route = routes.get(i);
+                if (member.weight() != route.weight() || !Objects.equals(member.providerId(), route.providerId()))
+                    return false;
+            }
+            return true;
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+    }
 
     private record ScoredRoute(Route route, double score) {}
 
     // Round-robin state belongs to one replica and one versioned set of compatible targets.
     private final LinkedHashMap<Pool, int[]> scores = new LinkedHashMap<>(16, 0.75f, true);
+
+    // Only immutable keys, never routes or scores. Collisions and concurrent replacements just cost a key rebuild.
+    private final AtomicReferenceArray<Pool> recentPools = new AtomicReferenceArray<>(1024);
 
     List<Route> order(List<Route> routes, String callerId, List<String> sessionHeaders) {
         return order(routes, callerId, sessionHeaders, Map.of(), 0, 0);
@@ -148,25 +172,42 @@ final class LlmTargetSelection {
                 "Least-cost routing needs comparable current target prices.");
     }
 
-    private int weightedRoundRobin(List<Route> routes) {
+    private Pool pool(List<Route> routes) {
         var first = routes.getFirst();
-        var members = new ArrayList<Member>(routes.size());
+        int modelHash = Objects.hashCode(first.modelId());
+        int slot = Math.floorMod(31 * modelHash + Objects.hashCode(first.providerId()), recentPools.length());
+        var cached = recentPools.get(slot);
+        if (cached != null && cached.matches(routes)) return cached;
+        var members = new Member[routes.size()];
         int total = 0;
-        for (var route : routes) {
-            members.add(new Member(route.providerId(), route.weight()));
+        for (int i = 0; i < routes.size(); i++) {
+            var route = routes.get(i);
+            members[i] = new Member(route.providerId(), route.weight());
             total += route.weight();
         }
-        var pool = new Pool(first.modelId(), first.modelVersion(), members);
+        var snapshot = List.of(members);
+        int hash = 31 * (31 * modelHash + Long.hashCode(first.modelVersion())) + snapshot.hashCode();
+        var pool = new Pool(first.modelId(), first.modelVersion(), snapshot, total, hash);
+        recentPools.set(slot, pool);
+        return pool;
+    }
+
+    private int weightedRoundRobin(List<Route> routes) {
+        var pool = pool(routes);
         lock.lock();
         try {
-            var current = scores.computeIfAbsent(pool, ignored -> new int[routes.size()]);
-            if (scores.size() > MAX_SCHEDULES) scores.pollFirstEntry();
+            var current = scores.get(pool);
+            if (current == null) {
+                current = new int[routes.size()];
+                scores.put(pool, current);
+                if (scores.size() > MAX_SCHEDULES) scores.pollFirstEntry();
+            }
             int selected = 0;
             for (int i = 0; i < current.length; i++) {
-                current[i] += members.get(i).weight();
+                current[i] += pool.members().get(i).weight();
                 if (current[i] > current[selected]) selected = i;
             }
-            current[selected] -= total;
+            current[selected] -= pool.total();
             return selected;
         } finally {
             lock.unlock();

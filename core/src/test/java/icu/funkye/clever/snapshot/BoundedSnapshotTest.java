@@ -584,6 +584,58 @@ class BoundedSnapshotTest {
     }
 
     @Test
+    void compositePublicationSurvivesADoubledLoadAndJitterButNeverInheritsAnExpiredPredecessor() {
+        var now = new AtomicLong();
+        var load = new AtomicLong(138_424_000L);
+        var predecessor = new java.util.concurrent.atomic.AtomicReference<Object>();
+        var age = BoundedSnapshot.DEFAULT_MAX_STALENESS;
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> {
+                    now.addAndGet(load.get());
+                    return new Object();
+                },
+                age,
+                age,
+                now::get,
+                () -> TimeUnit.NANOSECONDS.toMillis(now.get()),
+                (a, b) -> false,
+                Duration.ofHours(1),
+                (old, next) -> predecessor.set(old))) {
+            snapshot.refresh();
+            var first = snapshot.get();
+            now.addAndGet(snapshot.scheduledDelayNanos(load.get()) + TimeUnit.MILLISECONDS.toNanos(65));
+            load.set(279_611_000L);
+            snapshot.refresh();
+            assertThat(predecessor.get()).isSameAs(first);
+            assertThat(snapshot.get()).isNotSameAs(first);
+            // A delayed scheduler cannot extend the publication identity into the outage window.
+            now.addAndGet(FIVE_SECONDS);
+            snapshot.refresh();
+            assertThat(predecessor.get()).isNull();
+            assertThat(snapshot.refreshFailures()).isZero();
+        }
+    }
+
+    @Test
+    void compositeJitterAllowanceRespectsShortWindowsRetryFloorAndExplicitCadence() {
+        var age = BoundedSnapshot.DEFAULT_MAX_STALENESS;
+        var shortAge = Duration.ofMillis(5);
+        try (var composite = new BoundedSnapshot<>(Object::new, age, age, Object::equals, age, (old, next) -> {});
+                var ordinary = new BoundedSnapshot<>(Object::new, age, age, Object::equals, age);
+                var tiny =
+                        new BoundedSnapshot<>(Object::new, shortAge, shortAge, Object::equals, age, (old, next) -> {});
+                var frequent =
+                        new BoundedSnapshot<>(Object::new, INTERVAL, age, Object::equals, age, (old, next) -> {})) {
+            assertThat(composite.scheduledDelayNanos(138_424_000L)).isEqualTo(4_484_728_000L);
+            assertThat(ordinary.scheduledDelayNanos(138_424_000L)).isEqualTo(4_584_728_000L);
+            assertThat(composite.scheduledDelayNanos(Long.MAX_VALUE)).isEqualTo(100_000_000L);
+            assertThat(tiny.scheduledDelayNanos(0)).isEqualTo(3_750_000L);
+            assertThat(tiny.scheduledDelayNanos(1_000_000L)).isEqualTo(1_250_000L);
+            assertThat(frequent.scheduledDelayNanos(138_424_000L)).isEqualTo(INTERVAL.toNanos());
+        }
+    }
+
+    @Test
     void deadlineBudgetIncludesLoadDurationAndBoundsRetriesWithoutOverflow() {
         long ms = 1_000_000;
         assertThat(BoundedSnapshot.nextDelayNanos(FIVE_SECONDS, FIVE_SECONDS, 20 * ms))

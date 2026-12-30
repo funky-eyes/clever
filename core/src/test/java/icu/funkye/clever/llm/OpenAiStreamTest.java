@@ -10,6 +10,8 @@ import icu.funkye.clever.routing.GatewayStreamSink;
 import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -18,7 +20,9 @@ import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -224,6 +228,78 @@ class OpenAiStreamTest {
                 .isInstanceOf(IOException.class);
         input.cancel();
         assertThatThrownBy(() -> input.read(System.nanoTime() + 1_000_000_000)).isInstanceOf(IOException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void transfersOnlyFreshChatAndMessagesDataFrames(boolean messages) throws Exception {
+        String events = messages
+                ? """
+                data: {"type":"message_start","message":{"type":"message","id":"msg_1","role":"assistant","model":"private","content":[],"stop_reason":null,"usage":{"input_tokens":5,"output_tokens":0}}}
+
+                data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}
+
+                data: {"type":"message_stop"}
+
+                """
+                : "data: " + DELTA + "\n\ndata: " + FINISH + "\n\ndata: [DONE]\n\n";
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                var bytes = bytes(events);
+                exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        server.start();
+        var timeout = Duration.ofSeconds(5);
+        try (var http = new ApacheLlmTransport(1, timeout);
+                var streams = new OpenAiStreams(http, timeout, 4096, new PlatformRuntimeMetrics())) {
+            var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+            var response = messages
+                    ? streams.openMessages(
+                            new ApacheLlmTransport.Request(uri, java.util.Map.of(), new byte[0]),
+                            "alias",
+                            Set.of(),
+                            RequestAbortSignal.NONE,
+                            null,
+                            System.nanoTime() + timeout.toNanos(),
+                            false,
+                            false)
+                    : open(streams, server, "chat");
+            var owned = new ArrayList<byte[]>();
+            var borrowed = new ArrayList<byte[]>();
+            response.stream().produce(new GatewayStreamSink() {
+                @Override
+                public void writeOwned(byte[] frame) {
+                    owned.add(frame);
+                }
+
+                @Override
+                public void write(byte[] frame) {
+                    borrowed.add(frame);
+                }
+
+                @Override
+                public boolean isOpen() {
+                    return true;
+                }
+            });
+            assertThat(owned).hasSize(2);
+            assertThat(owned.getFirst()).isNotSameAs(owned.getLast());
+            assertThat(new String(owned.getFirst(), StandardCharsets.UTF_8))
+                    .contains(messages ? "event: message_start" : "你好");
+            assertThat(new String(owned.getLast(), StandardCharsets.UTF_8))
+                    .contains(messages ? "event: message_delta" : "\"finish_reason\":\"stop\"");
+            assertThat(borrowed).hasSize(1);
+            if (messages)
+                assertThat(new String(borrowed.getFirst(), StandardCharsets.UTF_8))
+                        .contains("event: message_stop");
+            else assertThat(borrowed.getFirst()).isSameAs(OpenAiStreamChunks.DONE);
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test

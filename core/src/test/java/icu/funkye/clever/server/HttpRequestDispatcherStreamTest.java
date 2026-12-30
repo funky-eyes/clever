@@ -36,23 +36,40 @@ class HttpRequestDispatcherStreamTest {
     enum Delivery {
         SUCCESS,
         DISCONNECT_WHILE_QUEUED,
+        INTERRUPT_WHILE_QUEUED,
         WRITE_FAILURE
+    }
+
+    enum Frame {
+        UTF8,
+        BORROWED,
+        OWNED
     }
 
     @ParameterizedTest
     @EnumSource(Delivery.class)
     void pendingStreamWriteCompletesOrAbortsExactlyOnce(Delivery delivery) throws Exception {
+        for (var frame : Frame.values()) checkDelivery(delivery, frame);
+    }
+
+    private static void checkDelivery(Delivery delivery, Frame frame) throws Exception {
+        byte[] payload = "payload".getBytes(StandardCharsets.UTF_8);
         var loop = new WriteLoop();
         var ready = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var terminal = new CountDownLatch(1);
         var outcome = new CompletableFuture<Exception>();
+        var interrupted = new CompletableFuture<Boolean>();
         var cancellations = new AtomicInteger();
+        var cancelled = new CountDownLatch(1);
         var cleanups = new AtomicInteger();
         var writes = new AtomicInteger();
         var router = new Router();
         router.get("/stream", request -> {
-            request.requestAborted().whenAborted().thenRun(cancellations::incrementAndGet);
+            request.requestAborted().whenAborted().thenRun(() -> {
+                cancellations.incrementAndGet();
+                cancelled.countDown();
+            });
             return GatewayResponse.stream(
                     200,
                     Map.of("content-type", "text/plain"),
@@ -61,9 +78,14 @@ class HttpRequestDispatcherStreamTest {
                         if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("writer not released");
                         loop.writer = Thread.currentThread();
                         try {
-                            sink.writeUtf8("payload");
+                            switch (frame) {
+                                case UTF8 -> sink.writeUtf8("payload");
+                                case BORROWED -> sink.write(payload);
+                                case OWNED -> sink.writeOwned(payload);
+                            }
                             outcome.complete(null);
                         } catch (Exception failure) {
+                            interrupted.complete(Thread.currentThread().isInterrupted());
                             outcome.complete(failure);
                             throw failure;
                         } finally {
@@ -110,6 +132,13 @@ class HttpRequestDispatcherStreamTest {
                         release.countDown();
                         assertThat(loop.queued.await(5, TimeUnit.SECONDS)).isTrue();
                         assertThat(outcome).isNotDone();
+                        if (frame == Frame.BORROWED) payload[0] = 'X';
+                        if (delivery == Delivery.INTERRUPT_WHILE_QUEUED) {
+                            // As with an LLM stream deadline, interrupt the producer while its write is pending.
+                            loop.writer.interrupt();
+                            assertThat(interrupted.get(5, TimeUnit.SECONDS)).isTrue();
+                            channel.close();
+                        }
                         if (delivery == Delivery.DISCONNECT_WHILE_QUEUED) channel.close();
                         return null;
                     })
@@ -124,6 +153,9 @@ class HttpRequestDispatcherStreamTest {
                 HttpContent body = channel.readOutbound();
                 try {
                     assertThat(body.content().toString(StandardCharsets.UTF_8)).isEqualTo("payload");
+                    if (frame == Frame.OWNED) assertThat(body.content().array()).isSameAs(payload);
+                    if (frame == Frame.BORROWED)
+                        assertThat(body.content().array()).isNotSameAs(payload);
                 } finally {
                     body.release();
                 }
@@ -140,18 +172,24 @@ class HttpRequestDispatcherStreamTest {
                 assertThat(active).isFalse();
                 if (delivery == Delivery.DISCONNECT_WHILE_QUEUED) {
                     assertThat(failure).isInstanceOf(IOException.class).hasMessage("HTTP stream is closed");
+                } else if (delivery == Delivery.INTERRUPT_WHILE_QUEUED) {
+                    assertThat(failure).isInstanceOf(InterruptedException.class);
                 } else {
                     assertThat(failure).isSameAs(transportFailure);
                 }
             }
             assertThat(loop.submit(channel::isActive).get(5, TimeUnit.SECONDS)).isFalse();
-            assertThat(writes).hasValue(delivery == Delivery.DISCONNECT_WHILE_QUEUED ? 0 : 1);
+            assertThat(writes).hasValue(delivery == Delivery.SUCCESS || delivery == Delivery.WRITE_FAILURE ? 1 : 0);
             assertThat(channel.outboundMessages()).isEmpty();
         } finally {
             release.countDown();
             channel.finishAndReleaseAll();
             loop.shutdownGracefully(0, 2, TimeUnit.SECONDS).syncUninterruptibly();
         }
+        // TransportRequestAbort delivers the notification on a separate virtual thread.
+        // Shutting down the dispatcher event loop does not join that callback.
+        if (delivery != Delivery.SUCCESS)
+            assertThat(cancelled.await(5, TimeUnit.SECONDS)).isTrue();
         assertThat(cancellations).hasValue(delivery == Delivery.SUCCESS ? 0 : 1);
         assertThat(cleanups).hasValue(delivery == Delivery.SUCCESS ? 0 : 1);
     }

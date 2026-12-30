@@ -54,7 +54,7 @@ final class AnthropicMessages {
     }
 
     static Request parseRequest(byte[] bytes, boolean countOnly, AnthropicRequestOptions options) {
-        var body = OpenAiChatJson.object(bytes);
+        var body = OpenAiChatJson.messagesObject(bytes);
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
         var fields = countOnly ? COUNT_FIELDS : FIELDS;
         if (body.propertyNames().stream()

@@ -851,7 +851,13 @@ final class OpenAiStreams implements AutoCloseable {
                 lock.unlock();
             }
             try {
-                sink.write(frame);
+                // Chat and Messages allocate a fresh array per projected data frame. Keep terminal
+                // markers, errors, heartbeats and other adapters on the ordinary borrowing contract.
+                if (onDelivery == null
+                        && frame != HEARTBEAT
+                        && (chunks instanceof OpenAiStreamChunks || messages instanceof AnthropicMessageEvents))
+                    sink.writeOwned(frame);
+                else sink.write(frame);
                 if (sse != null) sse.written(frame.length);
                 if (onDelivery != null) finish(onDelivery);
             } finally {

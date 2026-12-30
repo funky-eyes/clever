@@ -15,9 +15,12 @@ import java.io.InputStreamReader;
 import java.io.Reader;
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 final class OpenAiChatJson {
@@ -88,6 +91,39 @@ final class OpenAiChatJson {
         return object(bytes, REQUEST_READER);
     }
 
+    // Keep a single, lazily initialized scratch array below half of a 1 MiB G1 region.
+    // A concurrent request uses the streaming decoder without waiting or growing the pool.
+    private static final class ConversationBuffer {
+        static final int MAX_BYTES = 240 * 1024;
+        static final AtomicReference<char[]> AVAILABLE = new AtomicReference<>(new char[MAX_BYTES]);
+    }
+
+    static ObjectNode messagesObject(byte[] bytes) {
+        return conversationObject(bytes, READER);
+    }
+
+    private static ObjectNode conversationObject(byte[] bytes, ObjectReader reader) {
+        if (bytes.length < 16 * 1024 || bytes.length > ConversationBuffer.MAX_BYTES) return object(bytes, reader);
+        var chars = ConversationBuffer.AVAILABLE.getAndSet(null);
+        if (chars == null) return object(bytes, reader);
+        var output = CharBuffer.wrap(chars);
+        try {
+            // UTF-8 emits at most one UTF-16 code unit per input byte. Require a complete,
+            // strictly decoded document before Jackson can see any text from this request.
+            var result = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes), output, true);
+            if (!result.isUnderflow()) return null;
+            try (var parser = reader.createParser(chars, 0, output.position())) {
+                JsonNode node = reader.readValue(parser);
+                return node instanceof ObjectNode o ? o : null;
+            }
+        } catch (JacksonException e) {
+            return null;
+        } finally {
+            Arrays.fill(chars, 0, output.position(), '\0');
+            ConversationBuffer.AVAILABLE.set(chars);
+        }
+    }
+
     private static ObjectNode object(byte[] bytes, ObjectReader parser) {
         try (var reader = new InputStreamReader(new ByteArrayInputStream(bytes), StandardCharsets.UTF_8.newDecoder())) {
             JsonNode node = parser.readValue(reader);
@@ -137,7 +173,7 @@ final class OpenAiChatJson {
     }
 
     static ObjectNode request(byte[] bytes, boolean continuousUsage) {
-        ObjectNode body = requestObject(bytes);
+        ObjectNode body = conversationObject(bytes, REQUEST_READER);
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
         if (body.path("functions").isNull()) body.remove("functions");
         if (body.path("function_call").isNull()) body.remove("function_call");

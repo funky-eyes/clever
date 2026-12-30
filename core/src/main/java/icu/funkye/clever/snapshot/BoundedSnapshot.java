@@ -184,7 +184,7 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
     private void refreshBeforeExpiry() {
         long start = System.nanoTime();
         refresh();
-        long delay = nextDelayNanos(intervalNanos, maxStalenessNanos, System.nanoTime() - start);
+        long delay = scheduledDelayNanos(System.nanoTime() - start);
         if (closed.get()) return;
         try {
             scheduler.schedule(this::refreshBeforeExpiry, delay, TimeUnit.NANOSECONDS);
@@ -193,9 +193,20 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
         }
     }
 
+    long scheduledDelayNanos(long elapsed) {
+        return nextDelayNanos(intervalNanos, maxStalenessNanos, elapsed, preparePublication != null);
+    }
+
     static long nextDelayNanos(long interval, long maxAge, long elapsed) {
+        return nextDelayNanos(interval, maxAge, elapsed, false);
+    }
+
+    private static long nextDelayNanos(long interval, long maxAge, long elapsed, boolean needsPredecessor) {
         long margin = Math.min(maxAge / 4, TimeUnit.MILLISECONDS.toNanos(100));
-        long reserve = Math.max(margin, 2 * Math.min(elapsed, maxAge / 4));
+        long loadBudget = 2 * Math.min(elapsed, maxAge / 4);
+        // A late publication loses its predecessor's identity even if the policy is unchanged.
+        // Allow scheduler jitter on top of the load budget when publication depends on that identity.
+        long reserve = needsPredecessor ? loadBudget + margin : Math.max(margin, loadBudget);
         return Math.min(interval, Math.max(margin, maxAge - reserve - elapsed));
     }
 

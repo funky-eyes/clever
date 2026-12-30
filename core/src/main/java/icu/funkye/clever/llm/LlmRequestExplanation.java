@@ -111,6 +111,27 @@ final class LlmRequestExplanation {
         if (!skips.contains(skip)) skips.add(skip);
     }
 
+    List<LlmRegistry.Route> filterHealthy(List<LlmRegistry.Route> routes) {
+        for (var route : routes) {
+            var health = route.health();
+            if (health == null || health.phase() == null || !health.phase().blocked()) continue;
+            // Preserve the diagnostic order and skip cap when several kinds of failure coexist.
+            var kept = filter(
+                    routes,
+                    r -> r.health() == null || r.health().phase() != LlmHealthStore.Phase.COOLDOWN,
+                    "target_cooldown");
+            kept = filter(
+                    kept,
+                    r -> r.health() == null || r.health().phase() != LlmHealthStore.Phase.RECOVERING,
+                    "target_recovery_in_progress");
+            return filter(
+                    kept,
+                    r -> r.health() == null || r.health().phase() != LlmHealthStore.Phase.UNHEALTHY,
+                    "target_background_unhealthy");
+        }
+        return List.copyOf(routes);
+    }
+
     List<LlmRegistry.Route> filter(List<LlmRegistry.Route> routes, Predicate<LlmRegistry.Route> eligible, String code) {
         // Most eligible pools pass every check. Copy only on the first exclusion.
         ArrayList<LlmRegistry.Route> kept = null;
