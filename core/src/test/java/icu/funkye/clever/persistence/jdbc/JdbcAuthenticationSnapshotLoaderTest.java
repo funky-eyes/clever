@@ -300,6 +300,29 @@ class JdbcAuthenticationSnapshotLoaderTest {
                         new SessionTokenRecord("a-session", admin.id(), 100, 1000, 0), admin.version()))
                 .isTrue();
         var snapshot = new JdbcAuthenticationSnapshotLoader(ds, () -> 101).load();
+        var full = new TokenClaims(user.id(), "u-session", "session", Set.of(), null, false, false, 100, 1000);
+        var first = snapshot.authenticate(full, 101, false);
+        assertThat(snapshot.authenticate(full, 102, false))
+                .as("immutable, full-scope principal within one generation")
+                .isSameAs(first);
+        assertThat(snapshot.authenticate(
+                                new TokenClaims(
+                                        user.id(),
+                                        "u-session",
+                                        "session",
+                                        Set.of(),
+                                        Set.of("t1"),
+                                        true,
+                                        false,
+                                        100,
+                                        1000),
+                                102,
+                                false)
+                        .teams())
+                .containsExactly("t1");
+        assertThatThrownBy(() -> snapshot.authenticate(full, 1000, false)).isInstanceOf(AuthenticationException.class);
+        var fresh = new JdbcAuthenticationSnapshotLoader(ds, () -> 101).load();
+        assertThat(fresh.authenticate(full, 103, false)).isEqualTo(first).isNotSameAs(first);
         for (var item : List.of(
                 new Narrowing(null, false),
                 new Narrowing(null, true),

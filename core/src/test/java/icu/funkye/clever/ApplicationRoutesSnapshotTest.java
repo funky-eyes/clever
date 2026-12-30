@@ -1912,6 +1912,47 @@ class ApplicationRoutesSnapshotTest {
             assertThat(calls).hasValue(3); // A recovered source must not be read after selection failed.
             assertThat(legacy).hasValue(0);
 
+            // An eligible nested handler must not hide the failed selection of an enclosing request.
+            var nested = new SnapshotMcpRouter(
+                    req -> {
+                        try {
+                            assertThat(source.current(req, second)).isSameAs(second);
+                            return icu.funkye.clever.routing.GatewayResponse.empty(204);
+                        } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
+                            return icu.funkye.clever.routing.GatewayResponse.empty(503);
+                        }
+                    },
+                    cached,
+                    jwt,
+                    false,
+                    Optional.empty(),
+                    () -> true,
+                    () -> true,
+                    true,
+                    ignored -> false,
+                    ignored -> false,
+                    ignored -> second,
+                    ignored -> true,
+                    ignored -> true);
+            var outer = new SnapshotMcpRouter(
+                    nested,
+                    cached,
+                    jwt,
+                    false,
+                    Optional.empty(),
+                    () -> true,
+                    () -> true,
+                    true,
+                    ignored -> false,
+                    ignored -> false,
+                    ignored -> {
+                        throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                    },
+                    ignored -> true,
+                    ignored -> true);
+            assertThat(outer.handle(request).status()).isEqualTo(503);
+            assertThat(calls).hasValue(3);
+
             var notificationRouter = new SnapshotMcpRouter(
                     cached,
                     ignored -> {

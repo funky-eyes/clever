@@ -11,6 +11,7 @@ import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.RequestBinding;
+import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException;
 
 import java.nio.charset.StandardCharsets;
@@ -23,8 +24,16 @@ import java.util.function.Predicate;
 
 /** Routes supported MCP methods to snapshots; unsupported modes retain their established handler. */
 final class SnapshotMcpRouter implements GatewayHandler {
-    private static final RequestBinding<McpSnapshotAccess.View> PROMPT_VIEW = new RequestBinding<>();
-    private static final RequestBinding<Exception> PROMPT_FAILURE = new RequestBinding<>();
+    private static final RequestBinding<PromptSelection> PROMPT = new RequestBinding<>();
+
+    private record PromptSelection(McpSnapshotAccess.View view, Exception failure) {
+        static PromptSelection selected(McpSnapshotAccess.View view) {
+            // A nested success must never mask an enclosing routing failure.
+            var outer = PROMPT.current();
+            return new PromptSelection(view, outer == null ? null : outer.failure());
+        }
+    }
+
     private static final Set<String> REQUEST_HEADERS = Set.of(
             "tools/list",
             "tools/call",
@@ -272,24 +281,24 @@ final class SnapshotMcpRouter implements GatewayHandler {
         return new McpSnapshotAccess() {
             @Override
             public View current(GatewayRequest request) throws Exception {
-                var failure = PROMPT_FAILURE.current();
-                if (failure != null) throw failure;
-                return bound(delegate.current(request));
+                var selection = PROMPT.current();
+                if (selection != null && selection.failure() != null) throw selection.failure();
+                return bound(selection, delegate.current(request));
             }
 
             @Override
             public View current(GatewayRequest request, View previous) throws Exception {
-                var failure = PROMPT_FAILURE.current();
-                if (failure != null) throw failure;
-                return bound(delegate.current(request, previous));
+                var selection = PROMPT.current();
+                if (selection != null && selection.failure() != null) throw selection.failure();
+                return bound(selection, delegate.current(request, previous));
             }
         };
     }
 
-    private static McpSnapshotAccess.View bound(McpSnapshotAccess.View current) {
-        icu.funkye.clever.routing.Router.requireMcpHttpSnapshot(current.snapshot());
-        var selected = PROMPT_VIEW.current();
-        if (selected == null) return current;
+    private static McpSnapshotAccess.View bound(PromptSelection selection, McpSnapshotAccess.View current) {
+        Router.requireMcpHttpSnapshot(current.snapshot());
+        if (selection == null) return current;
+        var selected = selection.view();
         if (selected.snapshot() != current.snapshot() || !selected.principal().equals(current.principal()))
             throw new SnapshotUnavailableException();
         return selected;
@@ -306,52 +315,49 @@ final class SnapshotMcpRouter implements GatewayHandler {
 
     @Override
     public GatewayResponse handle(GatewayRequest request) throws Exception {
-        if (icu.funkye.clever.routing.Router.mcpMessageKind()
-                        == icu.funkye.clever.routing.Router.McpMessageKind.SNAPSHOT_AUTH_REJECTED
-                || icu.funkye.clever.routing.Router.mcpMessageKind()
-                        == icu.funkye.clever.routing.Router.McpMessageKind.LOCAL_AUTH_REJECTED)
-            return icu.funkye.clever.routing.Router.mcpAuthenticationRejected();
+        var kind = Router.mcpMessageKind();
+        if (kind == Router.McpMessageKind.SNAPSHOT_AUTH_REJECTED || kind == Router.McpMessageKind.LOCAL_AUTH_REJECTED)
+            return Router.mcpAuthenticationRejected();
         // A legacy HTTP hook selection cannot switch to a snapshot after the hook runs.
-        if (icu.funkye.clever.routing.Router.mcpMessageKind()
-                == icu.funkye.clever.routing.Router.McpMessageKind.LOCAL_LEGACY) return legacy.handle(request);
+        if (kind == Router.McpMessageKind.LOCAL_LEGACY) return legacy.handle(request);
         // An ineligible HTTP plugin selection must pin the established business route as well;
         // otherwise a later snapshot refresh can mix legacy HTTP hooks with snapshot dispatch.
-        if (icu.funkye.clever.routing.Router.mcpMessageKind()
-                == icu.funkye.clever.routing.Router.McpMessageKind.DIRECT_LEGACY) return legacy.handle(request);
-        if (promptAccess != null && mayBeExtensionNotification(request) && isExtensionNotification(request)) {
+        if (kind == Router.McpMessageKind.DIRECT_LEGACY) return legacy.handle(request);
+        if (promptAccess != null && mayBeExtensionNotification(request) && isExtensionNotification(request, kind)) {
             if (!request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()) return legacyOrUnavailable(request);
             boolean eligible;
             try {
                 eligible = !oidcConfigured || usesLocalCredential(request) || oidcSafe.test(request);
             } catch (AuthenticationRejected rejected) {
-                return PROMPT_FAILURE.call(rejected.failure, () -> cached.handle(request));
-            } catch (icu.funkye.clever.routing.Router.McpHttpAuthenticationRejected invalid) {
-                return icu.funkye.clever.routing.Router.mcpAuthenticationRejected();
+                return PROMPT.call(new PromptSelection(null, rejected.failure), () -> cached.handle(request));
+            } catch (Router.McpHttpAuthenticationRejected invalid) {
+                return Router.mcpAuthenticationRejected();
             } catch (SnapshotUnavailableException unavailable) {
-                return PROMPT_FAILURE.call(unavailable, () -> cached.handle(request));
+                return PROMPT.call(new PromptSelection(null, unavailable), () -> cached.handle(request));
             }
             if (!eligible) return legacyOrUnavailable(request);
             McpSnapshotAccess.View selected;
             try {
                 selected = promptAccess.current(request);
             } catch (Exception unavailableOrUnauthenticated) {
-                return PROMPT_FAILURE.call(unavailableOrUnauthenticated, () -> cached.handle(request));
+                return PROMPT.call(
+                        new PromptSelection(null, unavailableOrUnauthenticated), () -> cached.handle(request));
             }
             if (!notificationSafe.test(selected)) return legacyOrUnavailable(request);
-            return PROMPT_VIEW.call(selected, () -> cached.handle(request));
+            return PROMPT.call(PromptSelection.selected(selected), () -> cached.handle(request));
         }
         boolean snapshot;
         try {
             snapshot = useSnapshot(request);
         } catch (AuthenticationRejected rejected) {
-            return PROMPT_FAILURE.call(rejected.failure, () -> cached.handle(request));
-        } catch (icu.funkye.clever.routing.Router.McpHttpAuthenticationRejected invalid) {
-            return icu.funkye.clever.routing.Router.mcpAuthenticationRejected();
+            return PROMPT.call(new PromptSelection(null, rejected.failure), () -> cached.handle(request));
+        } catch (Router.McpHttpAuthenticationRejected invalid) {
+            return Router.mcpAuthenticationRejected();
         } catch (SnapshotUnavailableException unavailable) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/SnapshotMcpRouter.java:127", unavailable);
             // A later snapshot may already have recovered. Never skip the failed routing proof.
-            return icu.funkye.clever.routing.Router.mcpSnapshotUnavailable();
+            return Router.mcpSnapshotUnavailable();
         }
         if (!snapshot) return legacyOrUnavailable(request);
         String method = request.header("mcp-method");
@@ -363,13 +369,14 @@ final class SnapshotMcpRouter implements GatewayHandler {
             } catch (Exception unavailableOrUnauthenticated) {
                 // Preserve the initial failure: a second successful load could select
                 // an incompatible generation without the routing proof.
-                return PROMPT_FAILURE.call(unavailableOrUnauthenticated, () -> cached.handle(request));
+                return PROMPT.call(
+                        new PromptSelection(null, unavailableOrUnauthenticated), () -> cached.handle(request));
             }
             boolean eligible = exactFetchSafe != null
                     ? exactFetchSafe.test(selected, request)
                     : ("prompts/get".equals(method) ? promptSafe : resourceSafe).test(selected);
             if (!eligible) return legacyOrUnavailable(request);
-            return PROMPT_VIEW.call(selected, () -> cached.handle(request));
+            return PROMPT.call(PromptSelection.selected(selected), () -> cached.handle(request));
         }
         boolean safe;
         try {
@@ -382,15 +389,13 @@ final class SnapshotMcpRouter implements GatewayHandler {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/SnapshotMcpRouter.java:141", unavailable);
             // Do not retry selection in the handler after the original policy proof failed.
-            return icu.funkye.clever.routing.Router.mcpSnapshotUnavailable();
+            return Router.mcpSnapshotUnavailable();
         }
         return safe ? cached.handle(request) : legacyOrUnavailable(request);
     }
 
     private GatewayResponse legacyOrUnavailable(GatewayRequest request) throws Exception {
-        return icu.funkye.clever.routing.Router.hasSelectedMcpHttpSnapshot()
-                ? icu.funkye.clever.routing.Router.mcpSnapshotUnavailable()
-                : legacy.handle(request);
+        return Router.hasSelectedMcpHttpSnapshot() ? Router.mcpSnapshotUnavailable() : legacy.handle(request);
     }
 
     /** Avoid parsing normal, known request methods a second time on the hot path. */
@@ -399,18 +404,17 @@ final class SnapshotMcpRouter implements GatewayHandler {
         return methods.size() <= 1 && (methods.isEmpty() || !REQUEST_HEADERS.contains(methods.getFirst()));
     }
 
-    private static boolean isExtensionNotification(GatewayRequest request) {
-        var classified = icu.funkye.clever.routing.Router.mcpMessageKind();
+    private static boolean isExtensionNotification(GatewayRequest request, Router.McpMessageKind classified) {
         return classified == null
                 ? McpGatewayHandler.isExtensionNotification(request)
-                : classified == icu.funkye.clever.routing.Router.McpMessageKind.EXTENSION;
+                : classified == Router.McpMessageKind.EXTENSION;
     }
 
     private static boolean isCancelledNotification(GatewayRequest request) {
-        var classified = icu.funkye.clever.routing.Router.mcpMessageKind();
+        var classified = Router.mcpMessageKind();
         return classified == null
                 ? McpGatewayHandler.isCancelledNotification(request)
-                : classified == icu.funkye.clever.routing.Router.McpMessageKind.CANCELLATION;
+                : classified == Router.McpMessageKind.CANCELLATION;
     }
 
     // Shared by HTTP hook selection so both stages use exactly the same routing qualification.

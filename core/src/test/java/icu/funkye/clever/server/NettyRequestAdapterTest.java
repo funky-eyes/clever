@@ -19,6 +19,30 @@ import static org.assertj.core.api.Assertions.assertThat;
 class NettyRequestAdapterTest {
 
     @Test
+    void singleBufferUsesTheReadableRangeWithoutACompositeViewArray() {
+        var arrays = new java.util.concurrent.atomic.AtomicInteger();
+        var buf = new io.netty.buffer.UnpooledHeapByteBuf(io.netty.buffer.UnpooledByteBufAllocator.DEFAULT, 32, 32) {
+            @Override
+            public java.nio.ByteBuffer[] nioBuffers(int index, int length) {
+                arrays.incrementAndGet();
+                return super.nioBuffers(index, length);
+            }
+        };
+        buf.writeBytes(new byte[] {9, 1, 2, 3}).skipBytes(1);
+        FullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/mcp", buf);
+        GatewayRequest copied;
+        try {
+            copied = NettyRequestAdapter.copy(request, null);
+            assertThat(buf.readerIndex()).isEqualTo(1);
+            buf.setByte(1, 8);
+        } finally {
+            request.release();
+        }
+        assertThat(copied.body()).containsExactly(1, 2, 3);
+        assertThat(arrays.get()).as("single segment view arrays").isZero();
+    }
+
+    @Test
     void stripsReservedHttp2ExtensionNamespaceButPreservesApplicationHeaders() {
         FullHttpRequest request = new DefaultFullHttpRequest(
                 HttpVersion.HTTP_1_1,

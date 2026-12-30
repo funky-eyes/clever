@@ -1,5 +1,6 @@
 package icu.funkye.clever.routing;
 
+import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
@@ -39,13 +40,28 @@ public final class Router {
             McpHttpSnapshot snapshot,
             McpMessageKind classification,
             java.util.concurrent.atomic.AtomicBoolean actionStarted,
-            java.util.concurrent.atomic.AtomicReference<String> mcpRequestId) {
+            java.util.concurrent.atomic.AtomicReference<String> mcpRequestId,
+            AuthService.VerifiedLocalToken verified) {
         public McpHttpSelection(McpHttpSnapshot snapshot, McpMessageKind classification) {
-            this(
+            this(snapshot, classification, new java.util.concurrent.atomic.AtomicBoolean());
+        }
+
+        public McpHttpSelection(
+                McpHttpSnapshot snapshot,
+                McpMessageKind classification,
+                java.util.concurrent.atomic.AtomicBoolean actionStarted,
+                java.util.concurrent.atomic.AtomicReference<String> mcpRequestId) {
+            this(snapshot, classification, actionStarted, mcpRequestId, null);
+        }
+
+        public static McpHttpSelection forTool(
+                McpHttpSnapshot snapshot, McpMessageKind classification, AuthService.VerifiedLocalToken verified) {
+            return new McpHttpSelection(
                     snapshot,
                     classification,
                     new java.util.concurrent.atomic.AtomicBoolean(),
-                    new java.util.concurrent.atomic.AtomicReference<>());
+                    new java.util.concurrent.atomic.AtomicReference<>(),
+                    verified);
         }
 
         /** Preserve the previously published constructor for callers tracking handler start. */
@@ -292,6 +308,16 @@ public final class Router {
                         "www-authenticate",
                         "Bearer realm=\"clever-mcp\""),
                 "{\"detail\":\"Unauthorized\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /** Only share signature verification within the selected generation. AuthService rechecks the exact
+     * credential, issuer instance, lifetime and current authorization on each authentication. */
+    public static AuthService.VerifiedLocalToken verifiedMcpCredential(Object generation) {
+        var selection = MCP_HTTP_SELECTION.current();
+        if (selection == null
+                || selection.snapshot() == null
+                || selection.snapshot().generation() != generation) return null;
+        return selection.verified();
     }
 
     public static McpMessageKind mcpMessageKind() {

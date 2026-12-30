@@ -2,6 +2,8 @@ package icu.funkye.clever.persistence.jdbc;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.auth.CredentialType;
+import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.registry.GatewayRecord;
@@ -99,6 +101,24 @@ class JdbcGatewayToolSnapshotLoaderTest {
                         i + 1);
                 store.replaceSnapshot("g", List.of(tool), List.of(), List.of());
                 var snapshot = loader.load();
+                var listing = snapshot.listedTools().getFirst();
+                assertThat(listing.id()).isEqualTo("t");
+                assertThat(listing.readableBy(Principal.anonymous())).isFalse();
+                assertThat(listing.readableBy(Principal.bootstrap())).isFalse();
+                var owner = new Principal(
+                        "owner",
+                        CredentialType.SESSION,
+                        java.util.Set.of("tools.read"),
+                        java.util.Set.of("team"),
+                        false);
+                assertThat(listing.readableBy(owner)).isTrue();
+                var mutable = listing.descriptor();
+                ((ObjectNode) mutable.get("inputSchema")).put("type", "null");
+                mutable.remove("_meta");
+                var again = snapshot.listedTools().getFirst().descriptor();
+                assertThat(again.path("inputSchema").path("type").asText()).isEqualTo("object");
+                assertThat(again.get("_meta")).isEqualTo(meta);
+                assertThat(snapshot.listedTools().getFirst()).isSameAs(listing);
                 var projection = snapshot.findToolAccessByName("tool").getFirst();
                 assertThat(projection.modelVisible()).as("model case %s", i).isEqualTo(expected[i][0]);
                 assertThat(projection.appVisible()).as("app case %s", i).isEqualTo(expected[i][1]);

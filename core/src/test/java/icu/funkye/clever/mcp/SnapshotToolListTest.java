@@ -1090,14 +1090,14 @@ class SnapshotToolListTest {
                         1)),
                 List.of(),
                 List.of());
-        var composite = new JdbcCompositeSnapshotLoader(
-                        ds,
-                        cipher,
-                        new JdbcToolDiscoverySnapshotData.Capabilities(false, false, false),
-                        true,
-                        new icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Capabilities(
-                                false, false, false))
-                .load();
+        var loader = new JdbcCompositeSnapshotLoader(
+                ds,
+                cipher,
+                new JdbcToolDiscoverySnapshotData.Capabilities(false, false, false),
+                true,
+                new icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Capabilities(
+                        false, false, false));
+        var composite = loader.load();
         RegistryStore noReads = (RegistryStore)
                 Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {RegistryStore.class}, (p, m, a) -> {
                     throw new AssertionError("Unexpected registry access: " + m.getName());
@@ -1111,8 +1111,14 @@ class SnapshotToolListTest {
         McpSnapshotAccess access = request -> new McpSnapshotAccess.View(composite, principal);
         var svc = service(noReads, tasks, access);
         var request = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null);
-        assertThat(svc.listTools(request)).hasSize(1);
-        assertThat(svc.listTools(request).get(0).path("name").asText()).isEqualTo("echo");
+        var firstList = svc.listTools(request);
+        assertThat(firstList).hasSize(1);
+        var echo = (tools.jackson.databind.node.ObjectNode) firstList.get(0);
+        echo.put("name", "mutated");
+        ((tools.jackson.databind.node.ObjectNode) echo.get("inputSchema")).put("type", "array");
+        var nextList = svc.listTools(request);
+        assertThat(nextList.get(0).path("name").asText()).isEqualTo("echo");
+        assertThat(nextList.get(0).path("inputSchema").path("type").asText()).isEqualTo("object");
         var listReads = new AtomicInteger();
         var expiresBeforeReturn = service(noReads, tasks, ignored -> {
             if (listReads.incrementAndGet() == 2) throw new BoundedSnapshot.SnapshotUnavailableException();
@@ -1125,6 +1131,30 @@ class SnapshotToolListTest {
         });
         assertThatThrownBy(() -> unavailable.listTools(request))
                 .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+
+        // Every refreshed listing must still check both access boundaries, even for an administrator.
+        try (var connection = ds.getConnection();
+                var sql = connection.createStatement()) {
+            for (String mutation : List.of(
+                    "UPDATE clever_tool SET visibility='private', owner_id='someone-else' WHERE id='t'",
+                    "UPDATE clever_gateway SET visibility='private', owner_id='someone-else' WHERE id='g'",
+                    "UPDATE clever_tool SET enabled=FALSE WHERE id='t'",
+                    "UPDATE clever_gateway SET enabled=FALSE WHERE id='g'",
+                    "UPDATE clever_gateway SET gateway_mode='direct_proxy' WHERE id='g'")) {
+                assertThat(sql.executeUpdate(mutation)).as(mutation).isOne();
+                var restricted = new McpSnapshotAccess.View(loader.load(), principal);
+                assertThat(service(noReads, tasks, ignored -> restricted).listTools(request))
+                        .as(mutation)
+                        .isEmpty();
+                sql.executeUpdate(
+                        "UPDATE clever_tool SET visibility='public', owner_id=NULL, enabled=TRUE WHERE id='t'");
+                sql.executeUpdate(
+                        "UPDATE clever_gateway SET visibility='public', owner_id=NULL, enabled=TRUE, gateway_mode='catalog' WHERE id='g'");
+            }
+        }
+        var restored = new McpSnapshotAccess.View(loader.load(), principal);
+        assertThat(service(noReads, tasks, ignored -> restored).listTools(request))
+                .hasSize(1);
 
         // The plugin sees the initial identity; a later generation must not be silently
         // substituted for the catalog that follows that policy decision.

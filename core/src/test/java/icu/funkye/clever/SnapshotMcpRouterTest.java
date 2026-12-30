@@ -423,6 +423,60 @@ class SnapshotMcpRouterTest {
         assertThat(oidcRouter.handle(externalRequest).status()).isEqualTo(205);
     }
 
+    @Test
+    void extensionNotificationKeepsSelectionFailuresAndDoesNotRetryThroughLegacy() throws Exception {
+        var jwt = new LocalJwtService(Optional.of("01234567890123456789012345678901"));
+        var request = notification(
+                        """
+                {"jsonrpc":"2.0","method":"notifications/progress","params":{}}
+                """,
+                        false,
+                        false)
+                .withHeaders(Map.of(
+                        "Content-Type", List.of("application/json"),
+                        "Accept", List.of("application/json, text/event-stream"),
+                        "Authorization", List.of("Bearer external.oidc.token")));
+        var rejected = new icu.funkye.clever.auth.AuthenticationException("invalid");
+        var source = SnapshotMcpRouter.bindPromptView(ignored -> {
+            throw new AssertionError("a failed selection must not be retried");
+        });
+        for (RuntimeException failure : List.of(
+                new SnapshotMcpRouter.AuthenticationRejected(rejected),
+                new icu.funkye.clever.routing.Router.McpHttpAuthenticationRejected(),
+                new BoundedSnapshot.SnapshotUnavailableException())) {
+            var router = new SnapshotMcpRouter(
+                    req -> {
+                        assertThatThrownBy(() -> source.current(req))
+                                .isSameAs(
+                                        failure instanceof SnapshotMcpRouter.AuthenticationRejected
+                                                ? rejected
+                                                : failure);
+                        return GatewayResponse.empty(
+                                failure instanceof SnapshotMcpRouter.AuthenticationRejected ? 401 : 503);
+                    },
+                    ignored -> {
+                        throw new AssertionError("legacy");
+                    },
+                    jwt,
+                    true,
+                    Optional.empty(),
+                    () -> true,
+                    () -> true,
+                    false,
+                    ignored -> false,
+                    ignored -> {
+                        throw failure;
+                    },
+                    source,
+                    ignored -> false,
+                    ignored -> false,
+                    ignored -> true);
+            assertThat(router.handle(request).status())
+                    .isEqualTo(failure instanceof BoundedSnapshot.SnapshotUnavailableException ? 503 : 401);
+        }
+        assertThatThrownBy(() -> source.current(request)).isInstanceOf(AssertionError.class);
+    }
+
     private static GatewayRequest notification(String body, boolean methodHeader, boolean direct) {
         var headers = new java.util.HashMap<String, List<String>>();
         headers.put("Content-Type", List.of("application/json"));

@@ -32,6 +32,10 @@ public record GatewayRequest(
         byte[] copy();
 
         /** The source buffers need to remain valid only until the request constructor returns. */
+        static Body fromBuffer(ByteBuffer buffer) {
+            return new Segment(buffer);
+        }
+
         static Body fromBuffers(ByteBuffer[] buffers) {
             return new Segments(buffers);
         }
@@ -41,6 +45,15 @@ public record GatewayRequest(
         @Override
         public byte[] copy() {
             return data.clone();
+        }
+    }
+
+    private record Segment(ByteBuffer buffer) implements Body {
+        @Override
+        public byte[] copy() {
+            byte[] result = new byte[buffer.remaining()];
+            buffer.get(buffer.position(), result, 0, result.length);
+            return result;
         }
     }
 
@@ -180,13 +193,16 @@ public record GatewayRequest(
         // Different-cased spellings of one HTTP field name are still the same field.
         // Never overwrite an earlier spelling: doing so hides duplicate Authorization,
         // Host, Origin or MCP-Param values from the downstream singleton guards.
-        Map<String, List<String>> combinedHeaders = new LinkedHashMap<>();
-        headers.forEach((name, values) -> combinedHeaders
-                .computeIfAbsent(name.toLowerCase(Locale.ROOT), ignored -> new ArrayList<>())
-                .addAll(values));
-        Map<String, List<String>> copiedHeaders = new LinkedHashMap<>();
-        combinedHeaders.forEach((name, values) -> copiedHeaders.put(name, List.copyOf(values)));
-        headers = Collections.unmodifiableMap(copiedHeaders);
+        Map<String, List<String>> combinedHeaders = LinkedHashMap.newLinkedHashMap(headers.size());
+        headers.forEach((name, values) ->
+                combinedHeaders.merge(name.toLowerCase(Locale.ROOT), List.copyOf(values), (prior, more) -> {
+                    // Only a casing collision needs a mutable list. Both inputs are already detached.
+                    var joined = prior instanceof ArrayList<?> ? prior : new ArrayList<>(prior);
+                    joined.addAll(more);
+                    return joined;
+                }));
+        combinedHeaders.replaceAll((name, values) -> List.copyOf(values));
+        headers = Collections.unmodifiableMap(combinedHeaders);
         // Header transforms must not change the transport values used for source authorization.
         transportForwardedFor = transportForwardedFor == null
                 ? headers.getOrDefault("x-forwarded-for", List.of())

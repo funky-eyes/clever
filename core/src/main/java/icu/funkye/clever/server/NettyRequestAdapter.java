@@ -31,7 +31,12 @@ final class NettyRequestAdapter {
             if (!TransportHeaderPolicy.exposeToApplication(name)) return;
             headers.computeIfAbsent(name, ignored -> new ArrayList<>()).add(entry.getValue());
         });
-        // Use the individual readable views. Asking a composite for a single NIO buffer can coalesce it first.
+        // A contiguous body needs no view array. Preserve the separate views for composite
+        // buffers so Netty does not have to coalesce them before the request-owned copy.
+        var content = request.content();
+        var body = content.nioBufferCount() == 1
+                ? GatewayRequest.Body.fromBuffer(content.nioBuffer(content.readerIndex(), content.readableBytes()))
+                : GatewayRequest.Body.fromBuffers(content.nioBuffers());
         return new GatewayRequest(
                 request.method().name(),
                 target.path(),
@@ -44,6 +49,6 @@ final class NettyRequestAdapter {
                 target.rawPath(),
                 null,
                 null,
-                GatewayRequest.Body.fromBuffers(request.content().nioBuffers()));
+                body);
     }
 }

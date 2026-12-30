@@ -109,7 +109,8 @@ public final class JdbcAuthenticationSnapshotLoader {
                                 r.getBoolean("is_admin"),
                                 new LinkedHashSet<>(),
                                 new LinkedHashSet<>(),
-                                new LinkedHashMap<>()));
+                                new LinkedHashMap<>(),
+                                null));
             }
         }
         try (var s = c.prepareStatement("SELECT team_id,user_id FROM clever_team_member");
@@ -211,11 +212,18 @@ public final class JdbcAuthenticationSnapshotLoader {
             boolean admin,
             Set<String> memberships,
             Set<String> global,
-            Map<String, Set<String>> scoped) {
+            Map<String, Set<String>> scoped,
+            Principal fullScope) {
         User freeze() {
             Map<String, Set<String>> copy = new LinkedHashMap<>();
             scoped.forEach((k, v) -> copy.put(k, Set.copyOf(v)));
-            return new User(identity, enabled, admin, Set.copyOf(memberships), Set.copyOf(global), Map.copyOf(copy));
+            // Precompute only the immutable full-scope owner. Token validity, delegation and
+            // narrower team claims are still evaluated on every authorization.
+            var full = PrincipalResolution.assemble(
+                            identity.id(), CredentialType.SESSION, admin, admin ? null : memberships, global, copy)
+                    .withUserIdentity(identity);
+            return new User(
+                    identity, enabled, admin, Set.copyOf(memberships), Set.copyOf(global), Map.copyOf(copy), full);
         }
     }
 
@@ -429,6 +437,11 @@ public final class JdbcAuthenticationSnapshotLoader {
         private Principal principal(String id, Set<String> narrowed, boolean narrowing) throws AuthenticationException {
             User u = users.get(id);
             if (u == null || !u.enabled()) throw new AuthenticationException("User unavailable");
+            if (u.admin()
+                    || !narrowing
+                    || narrowed == null
+                    || narrowed.isEmpty()
+                    || u.memberships().equals(narrowed)) return u.fullScope();
             Set<String> teams = PrincipalResolution.effectiveTeams(u.admin(), u.memberships(), narrowed, narrowing);
             return PrincipalResolution.assemble(id, CredentialType.SESSION, u.admin(), teams, u.global(), u.scoped())
                     .withUserIdentity(u.identity());

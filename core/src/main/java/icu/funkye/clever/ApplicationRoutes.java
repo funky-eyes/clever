@@ -776,14 +776,15 @@ final class ApplicationRoutes {
                         return new Router.McpHttpSelection(null, Router.McpMessageKind.DIRECT_LEGACY);
                     if (productionSnapshot.snapshot().get() != generation)
                         throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
-                    return new Router.McpHttpSelection(
+                    return Router.McpHttpSelection.forTool(
                             new Router.McpHttpSnapshot(
                                     generation,
                                     productionSnapshot.snapshot()::get,
                                     pluginPipeline.globallyEnabled(policy.runtime()) ? policy.runtime() : null),
                             "tools/call".equals(toolMethod)
                                     ? Router.McpMessageKind.DIRECT_TOOL_CALL
-                                    : Router.McpMessageKind.OTHER);
+                                    : Router.McpMessageKind.OTHER,
+                            mcpSettings.delegation() == Delegation.MEMORY ? caller.verified() : null);
                 }
                 if (request.headerValues("mcp-method").size() > 1) return null;
                 boolean externalOidc = config.oidcIssuer().isPresent() && !rootToolRouter.usesLocalCredential(request);
@@ -1137,7 +1138,7 @@ final class ApplicationRoutes {
                     authentication = auth.authenticateMcpSnapshot(
                             request,
                             current.authentication(),
-                            previous == null ? null : previous.verified(),
+                            previous == null ? Router.verifiedMcpCredential(current) : previous.verified(),
                             delegation);
                 } catch (icu.funkye.clever.auth.AuthenticationException failure) {
                     // Verification may have waited on JWKS even when it rejected the token.
