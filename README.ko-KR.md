@@ -202,7 +202,7 @@ CLEVER_JVM_GC=ZGC
 ## 벤치마크
 
 - [MCP 벤치마크](docs/benchmarks/README.ko-KR.md#mcp-comparison)　HTTP/1.1 동시 요청 4개로 Clever는 `tools/list` **4,911.9 QPS**, `tools/call` **1,995.0 QPS**를 기록했습니다.
-- [LLM 벤치마크](docs/benchmarks/README.ko-KR.md#llm-comparison)　100 RPS에서 클라이언트 추가 지연 시간 P99는 **22.40 ms**, 업스트림 대기를 제외한 Clever 자체 P99는 **8.829 ms**였습니다.
+- [LLM 벤치마크](docs/benchmarks/README.ko-KR.md#llm-comparison)　100 RPS에서 Clever의 직접 호출 대비 클라이언트 추가 지연 시간은 **P50 3.29 ms, P99 22.40 ms**였습니다.
 
 ## 배포 패키지와 라이선스
 

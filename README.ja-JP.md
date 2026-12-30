@@ -202,7 +202,7 @@ CLEVER_JVM_GC=ZGC
 ## ベンチマーク
 
 - [MCP ベンチマーク](docs/benchmarks/README.ja-JP.md#mcp-comparison)　HTTP/1.1 の 4 並列で、Clever は `tools/list` で **4,911.9 QPS**、`tools/call` で **1,995.0 QPS** を記録しました。
-- [LLM ベンチマーク](docs/benchmarks/README.ja-JP.md#llm-comparison)　100 RPS でのクライアント側の追加遅延は P99 で **22.40 ms**、上流を除く Clever 単体の P99 は **8.829 ms** でした。
+- [LLM ベンチマーク](docs/benchmarks/README.ja-JP.md#llm-comparison)　100 RPS で、Clever 経由のクライアント側の追加遅延は直接接続と比べて **P50 で 3.29 ms、P99 で 22.40 ms** でした。
 
 ## 配布物とライセンス
 

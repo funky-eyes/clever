@@ -194,7 +194,7 @@ CLEVER_JVM_GC=ZGC
 ## 压测报告
 
 - [MCP 性能](docs/benchmarks/README.zh-CN.md#mcp-comparison)　HTTP/1.1 四并发下，Clever 的 `tools/list` 达到 **4,911.9 QPS**，`tools/call` 达到 **1,995.0 QPS**。
-- [LLM 性能](docs/benchmarks/README.zh-CN.md#llm-comparison)　100 RPS 下，Clever 的客户端增量 P99 为 **22.40 ms**，扣除上游等待后网关自身 P99 为 **8.829 ms**。
+- [LLM 性能](docs/benchmarks/README.zh-CN.md#llm-comparison)　100 RPS 下，Clever 相比直连的客户端延迟增量为 **P50 3.29 ms、P99 22.40 ms**。
 
 ## 发行包与许可证
 

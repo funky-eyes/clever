@@ -54,8 +54,6 @@ The chart shows only gateways with 100% success. The table includes every run. O
 | **Clever** | 100% | 3.29 | **22.40** | 0.640 | 2,268 |
 | LiteLLM Python | 29.3% | 56,914.80 | 173,336.20 | 3.860 | 16,076 |
 
-Clever’s internal latency was **8.829 ms at P99** and **32.168 ms at P99.9**. All 24,000 requests including warm-up reconciled. The queue stayed empty within 1.81 seconds of the last response.
-
 Clever, LiteLLM and Bifrost ran with authentication, budgets and rate limits. Portkey ran with load balancing and retries only.
 
 <a id="llm-features"></a>
@@ -68,8 +66,6 @@ Chat and Messages split the workload roughly evenly. About half the requests str
 Clever ran for 90 seconds on one k3s replica with 4 cores and 2,800 MiB. Each published reference ran for 300 seconds with 4 cores and 16 GiB. Only 29.3% of LiteLLM Python requests succeeded, so its latency is unsuitable for a speedup ratio.
 
 **Client overhead.** Subtract the planned mock duration from each request. Compute P99 separately for 9,000 requests through Clever and 9,000 direct requests. The difference is **32.16 − 9.76 = 22.40 ms**. Client and network jitter affect this measure.
-
-**Gateway time.** From header decode to the last response write, remove the time overlapping the upstream exchange per request, then take percentiles.
 
 BerriAI calls its LiteLLM and Bifrost configurations `full` and its Portkey configuration `none`. The scope of each check varies by gateway.
 

@@ -193,7 +193,7 @@ For contributor/agent constraints see [AGENTS.md](AGENTS.md). Release candidates
 ## Benchmarks
 
 - [MCP benchmarks](docs/benchmarks/README.md#mcp-comparison)　With four concurrent HTTP/1.1 requests, Clever served **4,911.9 QPS** for `tools/list` and **1,995.0 QPS** for `tools/call`.
-- [LLM benchmarks](docs/benchmarks/README.md#llm-comparison)　At 100 RPS, Clever added **22.40 ms** at the client’s P99. Its internal P99 excluding upstream time was **8.829 ms**.
+- [LLM benchmarks](docs/benchmarks/README.md#llm-comparison)　At 100 RPS, Clever added **3.29 ms at P50** and **22.40 ms at P99** compared with direct requests.
 
 ## Distributions and license
 
