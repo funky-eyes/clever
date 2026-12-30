@@ -12,7 +12,7 @@ A shared four-vCPU k3s host ran the generator, JVM and synthetic upstream; Postg
 | HTTP/2 | 20000/20000, 401.612, 58.719 | 19966/20000, 359.356, 65.590 | 34 |
 | HTTP/3 | 20000/20000, 1062.385, 28.270 | 19915/20000, 604.696, 43.215 | 85 |
 
-Separate, differently instrumented runs observed `-32603`, outer `IOException`, and rate-limited `local_tool_transport/io` events; they cannot attribute individual errors in the first run. The co-located workload, lack of repeated runs, isolated CPU, fixed arrival rate and network baseline preclude protocol-capacity conclusions. The comparison and formal benchmark requirements are in [the performance baseline](../MCP_PERFORMANCE_BASELINE_2026-11-20.md) and [2c2g plan](../MCP_2C2G_BENCHMARK_PLAN_2026-11-21.md).
+Separate, differently instrumented runs observed `-32603`, outer `IOException`, and rate-limited `local_tool_transport/io` events; they cannot attribute individual errors in the first run. The co-located workload, lack of repeated runs, isolated CPU, fixed arrival rate and network baseline preclude protocol-capacity conclusions. See the [MCP benchmark report](../benchmarks/README.md) for later comparisons and the [2 CPU / 2 GiB plan](../MCP_2C2G_BENCHMARK_PLAN_2026-11-21.md) for the original test requirements.
 
 ## Latency decomposition
 
