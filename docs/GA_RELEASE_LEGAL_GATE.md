@@ -8,7 +8,6 @@ LicenseRef-Anti-996-1.0`, declared in [LICENSE](../LICENSE) and
 [Apache-2.0](../LICENSES/Apache-2.0.txt) /
 [Anti-996](../LICENSES/Anti-996-1.0.txt) texts.
 
-The repository is private and not a declared GA release.
 No ASF PMC vote, ASF trademark approval or external legal-department
 sign-off is a technical requirement. Distribution still requires
 license authority and preservation of third-party notices.

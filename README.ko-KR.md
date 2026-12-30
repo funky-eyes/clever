@@ -190,12 +190,11 @@ CLEVER_JVM_GC=ZGC
 
 프로젝트 문서 목록과 유지보수 규칙은 **[docs/README.ko-KR.md](docs/README.ko-KR.md)**에서 확인하세요. 상세 기술 명세는 링크된 영어 원문을 기준으로 합니다.
 
-- [현재 구현 상태와 남은 GA 검증 항목](docs/CURRENT_STATE.md)
 - [아키텍처 및 프로토콜 계약](docs/ARCHITECTURE.md)
 - [런타임 설정](docs/CONFIGURATION.md), [OAuth/보안](docs/OAUTH_SECURITY.md) & [스토리지](docs/STORAGE.md)
 - [운영 및 관측성](docs/OPERATIONS.md), [Workload ID 전파](docs/WORKLOAD_IDENTITY_PROPAGATION.md) & [알림 outbox 성능 근거](docs/NOTIFICATION_OUTBOX_PERFORMANCE.md)
 - [Native Image 엔지니어링](docs/NATIVE_IMAGE.md), [JVM GA](docs/jvm-ga.md) & [Native GA](docs/release-candidate.md)
-- [ContextForge 호환 범위](docs/COMPATIBILITY.md) & [과거 개발 기록](docs/archive/development-history.md)
+- [ContextForge 호환 범위](docs/COMPATIBILITY.md)
 
 기여자 및 에이전트 규칙은 [AGENTS.md](AGENTS.md)를 참고하세요. 릴리스 후보는 **정확한 커밋 및 실제 패키징된 바이너리**를 기준으로 검증되어야 하며, 단위 테스트 통과만으로 GA를 선언할 수 없습니다.
 

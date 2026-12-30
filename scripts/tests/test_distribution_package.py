@@ -77,6 +77,14 @@ class DualDistributionTest(unittest.TestCase):
         verify(archive, payload, runtime=runtime, platform="linux-amd64",
                version=VERSION, sha=SHA, tree=TREE)
 
+    def test_operator_guides_link_to_current_compatibility_scope(self):
+        for language in ("en-US", "zh-CN", "ja-JP", "ko-KR", "zh-TW"):
+            with self.subTest(language=language):
+                guide = ROOT / "docs/guide" / language / "README.md"
+                text = guide.read_text(encoding="utf-8")
+                self.assertTrue("](../../COMPATIBILITY.md)" in text, str(guide))
+                self.assertNotIn("../../CONTEXTFORGE_V", text)
+
     def test_jvm_and_aot_are_distinct_reproducible_archives(self):
         for runtime in ("jvm", "aot"):
             with self.subTest(runtime=runtime):
@@ -106,7 +114,8 @@ class DualDistributionTest(unittest.TestCase):
                     self.assertIn("docs/guide/README.md", names)
                     for language in ("en-US", "zh-CN", "ja-JP", "ko-KR", "zh-TW"):
                         self.assertIn(f"docs/guide/{language}/README.md", names)
-                    self.assertIn("docs/CONTEXTFORGE_V1_0_11_PARITY.md", names)
+                    self.assertIn("docs/COMPATIBILITY.md", names)
+                    self.assertFalse(any(name.startswith("docs/CONTEXTFORGE_V") for name in names))
                     self.assertIn("distribution/README.md", names)
                     for license_name in ("LICENSE", "NOTICE",
                                          "LICENSES/Apache-2.0.txt",

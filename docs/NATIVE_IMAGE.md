@@ -1,6 +1,6 @@
 # GraalVM Native Image engineering contract
 
-**This is an engineering and release contract, not evidence of Native GA.** Source compatibility is Java **25** with GraalVM 25.4 CI. Follow [CURRENT_STATE.md](CURRENT_STATE.md) for the explicitly reviewed source and [Native GA](release-candidate.md) for exact-candidate promotion.
+**This is an engineering and release contract, not evidence of Native GA.** Source compatibility is Java **25** with GraalVM 25.4 CI. Follow the [Native release guide](release-candidate.md) for exact-candidate promotion.
 
 ## Code and dependency rules
 
@@ -42,6 +42,6 @@ For the version/tag/branch and promotion sequence, use the [Native RC runbook](r
 
 ## Historical blockers and verification boundary
 
-Earlier strict Native runs exposed Netty QUIC JNI lookup and Logback exact-reachability faults; source/metadata fixes targeted these failures. Their historical run details are in Git history of this document at the [pre-cleanup commit](https://github.com/funky-eyes/clever/blob/c0760b5c05993bbd44355d15ff6cfac60a746b94/docs/NATIVE_IMAGE.md). **No later GA success is inferred.** Check the actual current exact-SHA workflow run before changing [CURRENT_STATE.md](CURRENT_STATE.md).
+Earlier strict Native runs exposed Netty QUIC JNI lookup and Logback exact-reachability faults; source/metadata fixes targeted these failures. Their historical run details are in Git history of this document at the [pre-cleanup commit](https://github.com/funky-eyes/clever/blob/c0760b5c05993bbd44355d15ff6cfac60a746b94/docs/NATIVE_IMAGE.md). **No later GA success is inferred.** Check the workflow run for the exact candidate commit before reporting runtime results.
 
 Relevant scripts: `scripts/smoke-native.sh`, `scripts/smoke_http3.py`, `scripts/verify_logback_startup.py`, `scripts/verify_release_artifacts.py`. Their negative/positive acceptance assertions are security gates, not documentation examples to soften.

@@ -59,20 +59,20 @@ Clever는 Java/GraalVM 데이터 플레인과 JDBC 기반 제어 플레인을 �
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.42-RC2-jvm.tar.gz` | 호환되는 Java 25 런타임이 필요합니다(빌드 검증에는 GraalVM JDK 25 사용). JDK는 패키지에 포함되지 않습니다. |
+| JVM | `clever-0.3.42-jvm.tar.gz` | 호환되는 Java 25 런타임이 필요합니다(빌드 검증에는 GraalVM JDK 25 사용). JDK는 패키지에 포함되지 않습니다. |
 | AOT | `clever-<version>-aot-linux-amd64.tar.gz` | Java 없이 실행되는 Linux amd64 네이티브 바이너리입니다. 호환되는 시스템 라이브러리와 별도의 Native Image 릴리스 검증이 필요합니다. |
 
 `main` 소스에서 빌드한 JVM 설치 패키지의 파일명은 `clever-<version>-jvm-linux-amd64-worktree.tar.gz`입니다. `main` 패키징 도구로 고정 버전의 Linux amd64 JVM 후보를 만들면 파일명은 `clever-<version>-jvm-linux-amd64.tar.gz`입니다. [소스 패키징](../../../distribution/README.md#build-an-installation-archive-with-maven)
 
 JVM 패키지에는 PostgreSQL과 개발용 H2가 포함되며, MySQL을 사용하려면 별도로 구한 Connector/J를 `libs/`에 넣어야 합니다. Native는 PostgreSQL만 지원합니다. Connector/J를 네이티브 실행 파일에 재배포할 권한이 확인되지 않았고 H2도 PostgreSQL 전용 배포 범위에 포함되지 않기 때문입니다. 이는 배포 범위의 선택이며 GraalVM의 제약이 아닙니다. 두 설치 패키지는 PostgreSQL 및 보안 기본값과 설정 파일·환경 변수 우선순위가 같으며, Native 실행 파일을 직접 실행할 때는 PostgreSQL을 명시적으로 설정해야 합니다.
 
-> RC2의 GitHub Release는 `lib/clever-core.jar`가 포함된 JVM 설치 패키지를 제공합니다. 설치 패키지에는 프로젝트의 `LICENSE`와 `NOTICE`가 포함됩니다. Native Image는 별도의 릴리스 검증을 거칩니다. [0.3.42-RC2](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)
+> 0.3.42의 GitHub Release는 `lib/clever-core.jar`가 포함된 JVM 설치 패키지를 제공합니다. 설치 패키지에는 프로젝트의 `LICENSE`와 `NOTICE`가 포함됩니다. Native Image는 별도의 릴리스 검증을 거칩니다. [0.3.42](https://github.com/funky-eyes/clever/releases/tag/0.3.42)
 
 <a id="압축-해제-및-실행"></a>
 
 ## 다운로드 및 압축 해제
 
-릴리스 페이지에서 `clever-0.3.42-RC2-jvm.tar.gz`, `jvm-checksums.sha256`, `jvm-build-provenance.json`을 같은 디렉터리에 다운로드합니다. 검증이 끝나면 압축을 풉니다.
+릴리스 페이지에서 `clever-0.3.42-jvm.tar.gz`, `jvm-checksums.sha256`, `jvm-build-provenance.json`을 같은 디렉터리에 다운로드합니다. 검증이 끝나면 압축을 풉니다.
 
 ```bash
 sha256sum -c jvm-checksums.sha256
@@ -81,8 +81,8 @@ sha256sum -c jvm-checksums.sha256
 macOS에서는 `shasum -a 256 -c jvm-checksums.sha256`을 사용합니다. 두 파일 모두 확인되면 압축을 풉니다.
 
 ```sh
-tar -xzf clever-0.3.42-RC2-jvm.tar.gz
-cd clever-0.3.42-RC2-jvm
+tar -xzf clever-0.3.42-jvm.tar.gz
+cd clever-0.3.42-jvm
 ```
 
 ## 안전한 설정
@@ -299,7 +299,7 @@ systemd/Docker에서는 포그라운드 `run`을 권장합니다. 수동 백그�
 - [Clever distribution](../../../distribution/README.md)
 - [JVM release gate](../../jvm-ga.md)
 - [JVM/AOT release candidate](../../release-candidate.md)
-- [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)
+- [ContextForge 호환 범위](../../COMPATIBILITY.md)
 
 ## LLM 게이트웨이 설정
 
