@@ -5,21 +5,15 @@ The independent `JVM Release Candidate` and original `Release Candidate` workflo
 
 **UI scope:** The console includes multiple management workflows; implementation and acceptance status are tracked in [Console parity and acceptance status](CONSOLE_PARITY_STATUS.md). Menu presence or migrating widgets to Ant Design does not establish full frontend acceptance or backend/UI parity.
 
-## Published JVM prerelease
+## Published JVM installer
 
-The `0.3.42-RC2` release branch and matching Maven version and Git tag produced `clever-0.3.42-RC2-jvm.tar.gz`. The release provides the installer, `jvm-build-provenance.json`, and `jvm-checksums.sha256`. Its shaded JAR is inside the installer at `lib/clever-core.jar`. Download all three files into one directory and verify the manifest before extracting the archive. Use `sha256sum -c jvm-checksums.sha256` on Linux or `shasum -a 256 -c jvm-checksums.sha256` on macOS. [Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) · [Download, configuration and startup steps](releases/0.3.42-RC2.md#download-and-install)
+Download `clever-0.3.42-jvm.tar.gz`, `jvm-build-provenance.json` and `jvm-checksums.sha256` from the [0.3.42 release](https://github.com/funky-eyes/clever/releases/tag/0.3.42). Verify both files against the manifest with `sha256sum -c jvm-checksums.sha256` on Linux or `shasum -a 256 -c jvm-checksums.sha256` on macOS. The installer contains `lib/clever-core.jar`. See the [installation instructions](../distribution/README.md#0342-jvm-installer).
 
-For RC2, the matching tag triggered the release-branch JVM build. Its Linux build and macOS ARM64 quickstart evidence are recorded in the release provenance. The sections below describe the candidate and manual publication workflow on `main`.
+## JVM release scope for review
 
-## Proposed first JVM GA feature boundary (review required)
+Product and security owners must approve the enabled features and verify the effective configuration of each candidate. The [0.3.42 release notes](https://github.com/funky-eyes/clever/releases/tag/0.3.42) describe the published JVM release. Use [Context Forge](COMPATIBILITY.md) as a functional reference within the approved scope.
 
-This is a **release-scope proposal**, not an approved compatibility guarantee or
-proof that every branch is secure. Product and security owners must approve the
-final enabled/disabled list and verify the shipped **effective** configuration
-before making a public GA claim. The authoritative changing acceptance state is
-[GA ledger #72](https://github.com/funky-eyes/clever/issues/72). Use [Context Forge](COMPATIBILITY.md) only as a functional reference within the approved release scope. The completed [benchmark comparison](benchmarks/README.md#java-comparison-500k) is historical evidence.
-
-| Category | Proposed first JVM GA commitment / action |
+| Category | Proposed commitment or action |
 | --- | --- |
 | Core runtime | Java 25 shaded JVM distribution; authenticated Netty/MCP 2026-07-28 Tool discovery and calls, documented Local/Federated/OpenAPI examples, current RBAC/Workload checks, and JDBC on PostgreSQL/MySQL (**PostgreSQL** is the installed JVM default; MySQL requires an **independently supplied Connector/J 9.7.0** placed in operator-only `libs/`, with no extra driver path setting). The Clever JVM bundle must not include the GPLv2 MySQL driver. Evidence must be tied to the **final** release SHA, not this provisional statement. |
 | Operations | Exact-candidate startup, package/provenance, real SQL migration, JWT revocation, bounded two-JVM failure recovery and **documented** backup/upgrade limits. Multi-host load/soak and release-owner SLO acceptance remain blocked by [#86](https://github.com/funky-eyes/clever/issues/86). |

@@ -181,12 +181,11 @@ Core design: Netty I/O dispatches bounded immutable requests to Java virtual-thr
 
 **Start at [docs/README.md](docs/README.md)** for the canonical documentation map and maintenance rules.
 
-- [Current implemented state and remaining GA gates](docs/CURRENT_STATE.md)
 - [Architecture and protocol contracts](docs/ARCHITECTURE.md)
 - [Runtime configuration](docs/CONFIGURATION.md), [OAuth/security](docs/OAUTH_SECURITY.md) and [storage](docs/STORAGE.md)
 - [Operations and observability](docs/OPERATIONS.md), [Workload identity](docs/WORKLOAD_IDENTITY_PROPAGATION.md) and [outbox performance evidence](docs/NOTIFICATION_OUTBOX_PERFORMANCE.md)
 - [Native Image engineering](docs/NATIVE_IMAGE.md), [JVM GA](docs/jvm-ga.md) and [Native GA](docs/release-candidate.md)
-- [ContextForge compatibility scope](docs/COMPATIBILITY.md) and [historical development archive](docs/archive/development-history.md)
+- [ContextForge compatibility scope](docs/COMPATIBILITY.md)
 
 For contributor/agent constraints see [AGENTS.md](AGENTS.md). Release candidates must pass the checks on the **exact commit and exact packaged binary**; green unit tests alone are not a GA declaration.
 
@@ -250,7 +249,7 @@ Context Forge's throughput in this setup was too low for the 500,000-request win
 
 In this batch, Clever reached 3.83× AISIX list throughput and 1.33× AISIX call throughput. AISIX used less container memory and had slightly lower call P99 and P99.9. Compared with the previous Clever HTTP/1.1 Java run, list QPS was 3.3% higher and call QPS was 5.9% lower.
 
-[Full comparison, previous Java runs, and measurement notes](docs/benchmarks/README.md#java-comparison-500k) · [Comparison topology and resource settings](docs/benchmarks/README.md#java-comparison-topology) · [November 25 comparison](docs/benchmarks/README.md#earlier-comparison)
+[Full comparison, previous Java runs, and measurement notes](docs/benchmarks/README.md#java-comparison-500k) · [Comparison topology and resource settings](docs/benchmarks/README.md#java-comparison-topology)
 
 ### Clever ZGC retest with only an explicit maximum heap
 
