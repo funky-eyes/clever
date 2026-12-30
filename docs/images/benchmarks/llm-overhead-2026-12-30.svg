@@ -23,25 +23,25 @@
     <text x="912" y="122" font-size="14" font-weight="500" fill="#52687d" text-anchor="middle">24</text>
     <path d="M622 79 L622 374" fill="none" stroke="#d3dce3"/>
     <text x="26" y="159" font-size="19" font-weight="700" fill="#142638" text-anchor="start">LiteLLM Rust</text>
-    <text x="26" y="179" font-size="14" font-weight="500" fill="#4a5d70" text-anchor="start">BerriAI · full</text>
+    <text x="26" y="179" font-size="14" font-weight="500" fill="#4a5d70" text-anchor="start">Auth · budgets · rate limits</text>
     <rect x="246" y="150" width="26.200" height="21" rx="3.00" fill="#506e96"/>
     <text x="606" y="167" font-size="19" font-weight="700" fill="#1d3146" text-anchor="end">0.40</text>
     <rect x="650" y="150" width="9.825" height="21" rx="3.00" fill="#506e96"/>
     <text x="1010" y="167" font-size="19" font-weight="700" fill="#1d3146" text-anchor="end">0.90</text>
     <text x="26" y="221" font-size="19" font-weight="700" fill="#142638" text-anchor="start">Bifrost</text>
-    <text x="26" y="241" font-size="14" font-weight="500" fill="#4a5d70" text-anchor="start">BerriAI · full</text>
+    <text x="26" y="241" font-size="14" font-weight="500" fill="#4a5d70" text-anchor="start">Auth · budgets · rate limits</text>
     <rect x="246" y="212" width="78.600" height="21" rx="3.00" fill="#506e96"/>
     <text x="606" y="229" font-size="19" font-weight="700" fill="#1d3146" text-anchor="end">1.20</text>
     <rect x="650" y="212" width="48.033" height="21" rx="3.00" fill="#506e96"/>
     <text x="1010" y="229" font-size="19" font-weight="700" fill="#1d3146" text-anchor="end">4.40</text>
     <text x="26" y="283" font-size="19" font-weight="700" fill="#142638" text-anchor="start">Portkey</text>
-    <text x="26" y="303" font-size="14" font-weight="500" fill="#4a5d70" text-anchor="start">BerriAI · routing only</text>
+    <text x="26" y="303" font-size="14" font-weight="500" fill="#4a5d70" text-anchor="start">Load balancing · retries</text>
     <rect x="246" y="274" width="117.900" height="21" rx="3.00" fill="#506e96"/>
     <text x="606" y="291" font-size="19" font-weight="700" fill="#1d3146" text-anchor="end">1.80</text>
     <rect x="650" y="274" width="51.308" height="21" rx="3.00" fill="#506e96"/>
     <text x="1010" y="291" font-size="19" font-weight="700" fill="#1d3146" text-anchor="end">4.70</text>
     <text x="26" y="345" font-size="19" font-weight="700" fill="#006754" text-anchor="start">Clever</text>
-    <text x="26" y="365" font-size="14" font-weight="500" fill="#4a5d70" text-anchor="start">Memory accounting</text>
+    <text x="26" y="365" font-size="14" font-weight="500" fill="#4a5d70" text-anchor="start">Auth · budgets · rate limits</text>
     <rect x="246" y="336" width="215.495" height="21" rx="3.00" fill="#007861"/>
     <text x="606" y="353" font-size="19" font-weight="700" fill="#006754" text-anchor="end">3.29</text>
     <rect x="650" y="336" width="244.533" height="21" rx="3.00" fill="#007861"/>

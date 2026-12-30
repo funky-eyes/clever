@@ -46,17 +46,17 @@ The chart shows only gateways with 100% success. The table includes every run. O
 
 ![P50 and P99 overhead for the four runs with 100% success. Clever measured 3.29 and 22.40 ms.](../images/benchmarks/llm-overhead-2026-12-30.svg)
 
-| Gateway | Test configuration | Success | P50 added (ms) | P99 added (ms) | Mean cores | Peak MiB |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| LiteLLM Rust | BerriAI `full` | 100% | 0.40 | 0.90 | 0.260 | 659 |
-| Bifrost 2.3.0 | BerriAI `full` | 100% | 1.20 | 4.40 | 0.840 | 5,307 |
-| Portkey 1.15.2 | Routing only `none` | 100% | 1.80 | 4.70 | 0.780 | 743 |
-| **Clever** | `memory` · async billing | 100% | 3.29 | **22.40** | 0.640 | 2,268 |
-| LiteLLM Python | BerriAI `full` | 29.3% | 56,914.80 | 173,336.20 | 3.860 | 16,076 |
+| Gateway | Success | P50 added (ms) | P99 added (ms) | Mean cores | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| LiteLLM Rust | 100% | 0.40 | 0.90 | 0.260 | 659 |
+| Bifrost 2.3.0 | 100% | 1.20 | 4.40 | 0.840 | 5,307 |
+| Portkey 1.15.2 | 100% | 1.80 | 4.70 | 0.780 | 743 |
+| **Clever** | 100% | 3.29 | **22.40** | 0.640 | 2,268 |
+| LiteLLM Python | 29.3% | 56,914.80 | 173,336.20 | 3.860 | 16,076 |
 
 Clever’s internal latency was **8.829 ms at P99** and **32.168 ms at P99.9**. All 24,000 requests including warm-up reconciled. The queue stayed empty within 1.81 seconds of the last response.
 
-`full` includes authentication, budgets, rate limits and logging. `none` enables only load balancing and retries. Clever reserves quota in memory and settles usage asynchronously in PostgreSQL.
+Clever, LiteLLM and Bifrost ran with authentication, budgets and rate limits. Portkey ran with load balancing and retries only.
 
 <a id="llm-features"></a>
 
@@ -71,14 +71,14 @@ Clever ran for 90 seconds on one k3s replica with 4 cores and 2,800 MiB. Each pu
 
 **Gateway time.** From header decode to the last response write, remove the time overlapping the upstream exchange per request, then take percentiles.
 
-`full` names BerriAI’s benchmark profile. The implementations differ by gateway. Portkey’s `none` run balanced four deployments with retries and omitted authentication, limits and logging. Clever’s `memory` mode checked access from verified snapshots and reserved quota in-process, then settled charges in background batches.
+BerriAI calls its LiteLLM and Bifrost configurations `full` and its Portkey configuration `none`. The scope of each check varies by gateway.
 
 | Feature | Clever | LiteLLM Rust / Python | Bifrost |
 | --- | --- | --- | --- |
 | Keys and budgets | 1,000 delegated tokens. Caller, team and member budgets | 1,000 virtual keys. Key, user, team and member budgets | 1,000 virtual keys. Key, team and customer budgets |
 | Limits | RPM and TPM per caller, team, member and target. Up to 1,000 concurrent requests per caller | RPM and TPM per budget scope and deployment, dynamic limiting and per-key concurrency | RPM and TPM per key, team, customer and model. No dynamic or per-key concurrency limit |
 | Routing | Round robin over 3 targets per model, up to 2 fallbacks. 30 s cooldown after 3 failures | Shuffle across 4 deployments, 2 retries. 30 s cooldown after 3 failures | 4 deployments, 2 retries, no cooldown |
-| Accounting and telemetry | Async PostgreSQL writes, `/metrics` and usage exports to an S3-compatible sink | PostgreSQL spend logs, Prometheus and S3 request logs | Own log and budget stores, telemetry plugin and S3 logs |
+| Accounting and telemetry | PostgreSQL usage records, `/metrics` and usage exports to an S3-compatible sink | PostgreSQL spend logs, Prometheus and S3 request logs | Own log and budget stores, telemetry plugin and S3 logs |
 | Request headers | Sent the Rust test headers. All four mock counters were empty, so matching hook behavior is unverified | Forward, strip, extract spend metadata and add team identity | Filter and log headers without injecting a team header |
 
 RPM and TPM limit requests and tokens per minute. Thresholds exceeded the offered load. Clever had 100 users, 10 teams, 20 model groups and 60 targets. The public runs had 80 deployments. Usage exports and request logs carry different payloads.

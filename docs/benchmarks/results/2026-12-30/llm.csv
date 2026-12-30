@@ -1,6 +1,6 @@
-gateway,source,source_revision,rps,published_features,accounting_mode,success_pct,client_overhead_p50_ms,client_overhead_p99_ms,container_cpu_cores_mean,container_peak_memory_mib,gateway_local_p99_ms,gateway_local_p999_ms
-LiteLLM Rust,BerriAI sweep.csv,44365ca99307c2fde47c7ca0aa5e17c1665dcf38,100,full,,100,0.40,0.90,0.260,659,,
-Bifrost,BerriAI sweep.csv,44365ca99307c2fde47c7ca0aa5e17c1665dcf38,100,full,,100,1.20,4.40,0.840,5307,,
-Portkey,BerriAI sweep.csv,44365ca99307c2fde47c7ca0aa5e17c1665dcf38,100,none,,100,1.80,4.70,0.780,743,,
-Clever,Clever k3s,d7d9d02dc,100,,memory,100,3.29,22.40,0.640,2268,8.829,32.168
-LiteLLM Python,BerriAI sweep.csv,44365ca99307c2fde47c7ca0aa5e17c1665dcf38,100,full,,29.3,56914.80,173336.20,3.860,16076,,
+gateway,source,source_revision,rps,authentication,budgets,rate_limits,success_pct,client_overhead_p50_ms,client_overhead_p99_ms,container_cpu_cores_mean,container_peak_memory_mib,gateway_local_p99_ms,gateway_local_p999_ms
+LiteLLM Rust,BerriAI sweep.csv,44365ca99307c2fde47c7ca0aa5e17c1665dcf38,100,true,true,true,100,0.40,0.90,0.260,659,,
+Bifrost,BerriAI sweep.csv,44365ca99307c2fde47c7ca0aa5e17c1665dcf38,100,true,true,true,100,1.20,4.40,0.840,5307,,
+Portkey,BerriAI sweep.csv,44365ca99307c2fde47c7ca0aa5e17c1665dcf38,100,false,false,false,100,1.80,4.70,0.780,743,,
+Clever,Clever k3s,d7d9d02dc,100,true,true,true,100,3.29,22.40,0.640,2268,8.829,32.168
+LiteLLM Python,BerriAI sweep.csv,44365ca99307c2fde47c7ca0aa5e17c1665dcf38,100,true,true,true,29.3,56914.80,173336.20,3.860,16076,,
