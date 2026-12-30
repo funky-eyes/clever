@@ -190,9 +190,10 @@ class NativeResponseVerifierTest(unittest.TestCase):
 class NativeSmokeWiringTest(unittest.TestCase):
     def test_installed_smoke_waits_only_for_snapshot_visibility(self):
         shell = (ROOT / "smoke-native.sh").read_text()
-        functions = "\n".join(re.search(r"(?ms)^" + name + r"\(\) \{.*?^\}", shell).group()
-                              for name in ("smoke_curl", "smoke_response", "smoke_wait_for_tool"))
+        functions = "\n".join(re.findall(
+            r"(?ms)^(?:smoke_curl|smoke_response|smoke_monotonic_ns|smoke_wait_for_tool)\(\) \{.*?^\}", shell))
         unavailable = {"detail": "Data-plane snapshot unavailable"}
+        missing = rpc(8, {"resultType": "complete", "tools": []})
         visible = rpc(8, {"resultType": "complete", "tools": [{"name": "openapi_smoke"}]})
         requests = []
 
@@ -213,15 +214,33 @@ class NativeSmokeWiringTest(unittest.TestCase):
             thread = Thread(target=server.serve_forever, args=(0.05,), daemon=True)
             thread.start()
             try:
-                for first, expired, expected in (
-                    (unavailable, False, 0), (unavailable, True, 1), ({"detail": "overloaded"}, False, 1)
+                for first, elapsed_ms, second, expected, probes in (
+                    ((503, unavailable), None, visible, 0, 2),
+                    ((503, unavailable), 6000, visible, 1, 1),
+                    ((503, {"detail": "overloaded"}), None, visible, 1, 1),
+                    ((200, missing), 4900, visible, 0, 2),
+                    ((200, missing), 4900, missing, 1, 2),
                 ):
-                    with self.subTest(first=first, expired=expired):
+                    with self.subTest(first=first, elapsed_ms=elapsed_ms, second=second):
                         requests.clear()
-                        responses = [(503, first), (200, visible)]
+                        responses = [first, (200, second)]
                         out = Path(tmp) / "list.json"
                         out.unlink(missing_ok=True)
-                        clock = 'date() { if [ -s "$list_file" ]; then echo 6; else echo 0; fi; }' if expired else ""
+                        pauses = Path(tmp) / "pauses"
+                        pauses.unlink(missing_ok=True)
+                        # Start at 10.9 s. A pending list at 15.8 s still has 100 ms
+                        # to go, though timestamps rounded down differ by 5 seconds.
+                        clock = "" if elapsed_ms is None else f"""
+pauses=$2
+smoke_monotonic_ns() {{
+  if [ ! -s "$list_file" ]; then echo 10900000000
+  elif [ -s "$pauses" ]; then echo 15900000000
+  else echo {10_900_000_000 + elapsed_ms * 1_000_000}
+  fi
+}}
+date() {{ echo $(( $(smoke_monotonic_ns) / 1000000000 )); }}
+sleep() {{ echo "$1" >> "$pauses"; }}
+"""
                         command = f"""set -eu
 {functions}
 BASE_URL=http://127.0.0.1:{server.server_port}
@@ -230,10 +249,14 @@ MCP_META='"_meta":{{}}'
 {clock}
 smoke_wait_for_tool "$1" 8 openapi_smoke
 """
-                        result = subprocess.run(["sh", "-c", command, "smoke", str(out)], cwd=ROOT.parent,
-                                                timeout=6, capture_output=True, text=True)
+                        result = subprocess.run(["sh", "-c", command, "smoke", str(out), str(pauses)],
+                                                cwd=ROOT.parent, timeout=6, capture_output=True, text=True)
                         self.assertEqual(expected, result.returncode, result.stderr)
-                        self.assertEqual([("/mcp", "tools/list", 8)] * (2 if expected == 0 else 1), requests)
+                        self.assertEqual([("/mcp", "tools/list", 8)] * probes, requests)
+                        if elapsed_ms is not None and expected == 1:
+                            self.assertIn("within the snapshot window", result.stderr)
+                        if elapsed_ms == 4900:
+                            self.assertEqual([0.1], list(map(float, pauses.read_text().split())))
             finally:
                 server.shutdown()
                 thread.join(timeout=2)

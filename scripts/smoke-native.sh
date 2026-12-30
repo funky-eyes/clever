@@ -463,13 +463,18 @@ smoke_response "$MCP_TOOLS" 200 \
   "$BASE_URL/mcp"
 python3 scripts/verify_native_smoke_response.py --file "$MCP_TOOLS" --kind mcp-list --id 2 --http-status 200
 
+smoke_monotonic_ns() {
+  python3 -c 'import time; print(time.monotonic_ns())'
+}
+
 smoke_wait_for_tool() {
   list_file=$1
   list_id=$2
   tool_name=$3
   # Management writes commit before the serving MCP snapshot refreshes.
   # Allow the read-only probe to retry if the serving generation changes mid-list.
-  list_deadline=$(($(date +%s) + 5))
+  list_start=$(smoke_monotonic_ns) || return 1
+  list_deadline=$((list_start + 5000000000))
   while :; do
     list_status=$(smoke_curl -sS --max-time 2 -o "$list_file" -w '%{http_code}' \
       -H "authorization: Bearer $SMOKE_TOKEN" \
@@ -485,11 +490,17 @@ smoke_wait_for_tool() {
     else
       [ "$?" -eq 3 ] || return 1
     fi
-    if [ "$(date +%s)" -ge "$list_deadline" ]; then
+    list_now=$(smoke_monotonic_ns) || return 1
+    list_remaining=$((list_deadline - list_now))
+    if [ "$list_remaining" -le 0 ]; then
       echo "Native response smoke FAILED: tools/list did not surface $tool_name within the snapshot window" >&2
       return 1
     fi
-    sleep 0.25
+    # Shorten the last 250 ms pause to sample the end of the full five-second window.
+    if [ "$list_remaining" -gt 250000000 ]; then
+      list_remaining=250000000
+    fi
+    sleep "$(printf '0.%09d' "$list_remaining")" || return 1
   done
 }
 
