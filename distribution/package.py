@@ -42,8 +42,7 @@ GUIDE_FILES = (
     *(f"docs/guide/{language}/README.md" for language in LANGUAGES),
     "docs/jvm-ga.md",
     "docs/release-candidate.md",
-    "docs/CONTEXTFORGE_V1_0_11_PARITY.md",
-    "docs/CONTEXTFORGE_V1_0_8_BASELINE.md",
+    "docs/COMPATIBILITY.md",
     "distribution/README.md",
 )
 DIRECTORIES = (

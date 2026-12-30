@@ -20,7 +20,7 @@ Clever 是基于 Java 25 和 Netty 的 MCP、Agent 与大模型网关，提供�
 
 ## 快速开始
 
-准备受支持的 POSIX 主机和 Java 25 运行环境。RC2 使用 GraalVM JDK 25.4 系列构建和验证。下方本机示例使用 OpenSSL 生成初始登录凭据。
+准备受支持的 POSIX 主机和 Java 25 运行环境。0.3.42 使用 GraalVM JDK 25.4 系列构建和验证。下方本机示例使用 OpenSSL 生成初始登录凭据。
 
 ### 1. 下载、校验并解压 JVM 安装包
 
@@ -142,12 +142,11 @@ CLEVER_JVM_GC=ZGC
 
 **从 [docs/README.zh-CN.md](docs/README.zh-CN.md) 开始阅读**，查看项目文档导航和维护规则。深入的技术规范目前以链接指向的英文原文为准。
 
-- [当前实现状态与待完成的 GA 验收](docs/CURRENT_STATE.md)
 - [架构与协议约定](docs/ARCHITECTURE.md)
 - [运行时配置](docs/CONFIGURATION.md), [OAuth/安全](docs/OAUTH_SECURITY.md) & [存储](docs/STORAGE.md)
 - [运维与可观测性](docs/OPERATIONS.md), [Workload 身份传播](docs/WORKLOAD_IDENTITY_PROPAGATION.md) & [通知 outbox 性能证据](docs/NOTIFICATION_OUTBOX_PERFORMANCE.md)
 - [Native Image 工程](docs/NATIVE_IMAGE.md), [JVM GA](docs/jvm-ga.md) & [Native GA](docs/release-candidate.md)
-- [ContextForge 兼容范围](docs/COMPATIBILITY.md) & [历史开发归档](docs/archive/development-history.md)
+- [ContextForge 兼容范围](docs/COMPATIBILITY.md)
 
 贡献者与 Agent 的约束请阅读 [AGENTS.md](AGENTS.md)。发布候选必须以**精确提交及其实际打包二进制产物**为对象通过检查；仅单元测试通过不代表正式 GA。
 
@@ -195,7 +194,7 @@ Context Forge 在本配置下吞吐过低，因此缩短了原定的 50 万次�
 
 本轮 Clever 的 list 吞吐是 AISIX 的 3.83 倍，call 为 1.33 倍。AISIX 的容器内存更低，call 的 P99 和 P99.9 略低。相比上一轮 Clever HTTP/1.1 Java 测试，本轮 list QPS 高 3.3%，call QPS 低 5.9%。
 
-[完整对比、Clever 历史 Java 数据与测量口径](docs/benchmarks/README.zh-CN.md#java-comparison-500k) · [对比拓扑与资源配置](docs/benchmarks/README.zh-CN.md#java-comparison-topology) · [11 月 25 日历史对比](docs/benchmarks/README.zh-CN.md#earlier-comparison)
+[完整对比、Clever 历史 Java 数据与测量口径](docs/benchmarks/README.zh-CN.md#java-comparison-500k) · [对比拓扑与资源配置](docs/benchmarks/README.zh-CN.md#java-comparison-topology)
 
 ### Clever ZGC 只设置最大堆的对照复测
 

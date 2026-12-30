@@ -271,7 +271,7 @@ systemd/Docker 建议使用前台 `run`；需要后台管理时可使用 `start`
 - [Clever distribution](../../../distribution/README.md)
 - [JVM release gate](../../jvm-ga.md)
 - [JVM/AOT release candidate](../../release-candidate.md)
-- [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)
+- [ContextForge 兼容范围](../../COMPATIBILITY.md)
 
 ## LLM 网关快速上手
 

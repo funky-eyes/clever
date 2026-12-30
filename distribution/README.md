@@ -29,7 +29,7 @@ tar -xzf clever-0.3.42-jvm.tar.gz
 cd clever-0.3.42-jvm
 ```
 
-The checksum manifest covers the installer and `jvm-build-provenance.json`. The build provenance records the tag, exact Git commit and tree, and the bundled JAR digest. See the [0.3.42 release notes](../docs/releases/0.3.42.md) for compatibility and verification.
+The checksum manifest covers the installer and `jvm-build-provenance.json`. The build provenance records the tag, exact Git commit and tree, and the bundled JAR digest. See the [0.3.42 release notes](https://github.com/funky-eyes/clever/blob/8a587be5b1c4454cbc2ead294f0a8518c917363d/docs/releases/0.3.42.md) for compatibility and verification.
 
 ### Configure and start Clever
 

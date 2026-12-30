@@ -271,7 +271,7 @@ systemd/Docker ではフォアグラウンドの `run` を推奨します。手�
 - [Clever distribution](../../../distribution/README.md)
 - [JVM release gate](../../jvm-ga.md)
 - [JVM/AOT release candidate](../../release-candidate.md)
-- [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)
+- [ContextForge との互換範囲](../../COMPATIBILITY.md)
 
 ## LLM ゲートウェイの設定
 

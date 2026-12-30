@@ -1,6 +1,6 @@
 # IBM ContextForge compatibility scope
 
-Clever aims to replace common gateway operations of IBM MCP ContextForge with a Java/Netty/JDBC architecture. The former `ContextForge v1.0.8 replacement baseline` was an engineering comparison checkpoint, **not a release certification**. This page records design boundaries without claiming full wire-compatibility for every upstream release.
+Clever implements common IBM MCP ContextForge workflows using Java, Netty and JDBC. Compatibility depends on the workflow and the versions under test.
 
 ## Intentional architectural differences
 
@@ -11,7 +11,7 @@ Clever aims to replace common gateway operations of IBM MCP ContextForge with a 
 
 ## Checked-in capability map
 
-| Area | State in cited source | Qualification |
+| Area | Support | Qualification |
 | --- | --- | --- |
 | Federation, local Tools/Resources/Prompts, Virtual Servers, export/import | Implemented foundation | ContextForge JSON shapes do not imply complete version parity |
 | `/v1/search`, `/v1/catalog`, Plugin API / execution hooks | Implemented foundation | Test individual authorization, filtering and hook semantics |
@@ -22,7 +22,7 @@ Clever aims to replace common gateway operations of IBM MCP ContextForge with a 
 | Centralized visibility across all entity families | Not established as complete | Validate each management and data-plane route; avoid blanket parity label |
 | Full GUI coverage of backend API | Not established | Current console is an incremental UI over a broader API |
 
-Compatibility must be assessed by **externally observed behavior**: allowed/denied access, protocol outputs, storage migrations, retry and recovery, execution safety, and exact candidate runtime. See [CURRENT_STATE.md](CURRENT_STATE.md) for cited source evidence and [the release gates](README.md#release-and-validation).
+Verify access decisions, protocol outputs, storage migrations, retries and recovery on the exact candidate runtime. The [JVM release guide](jvm-ga.md) and [Native release guide](release-candidate.md) describe the checks for each distribution.
 
 ## Resource MIME/extension policy
 
@@ -30,4 +30,4 @@ Compatibility must be assessed by **externally observed behavior**: allowed/deni
 
 ## Functional alignment
 
-Use Context Forge only as a functional reference. Verify each claimed workflow using a version-pinned test matrix and the supported release scope. The [published Java benchmark comparison](benchmarks/README.md#java-comparison-500k) records historical measurements. An open parity PR is not implemented `main` behavior. Record observed gaps in an Issue/PR rather than append speculative version matrices here.
+Use Context Forge as a functional reference. Record the exact versions, inputs and expected results for each workflow. Report differences with a reproducible example.

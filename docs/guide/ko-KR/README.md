@@ -271,7 +271,7 @@ systemd/Docker에서는 포그라운드 `run`을 권장합니다. 수동 백그�
 - [Clever distribution](../../../distribution/README.md)
 - [JVM release gate](../../jvm-ga.md)
 - [JVM/AOT release candidate](../../release-candidate.md)
-- [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)
+- [ContextForge 호환 범위](../../COMPATIBILITY.md)
 
 ## LLM 게이트웨이 설정
 

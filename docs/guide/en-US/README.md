@@ -271,7 +271,7 @@ Only MCP `2026-07-28` is supported on the downstream data plane. Legacy MCP hand
 - [Clever distribution](../../../distribution/README.md)
 - [JVM release gate](../../jvm-ga.md)
 - [JVM/AOT release candidate](../../release-candidate.md)
-- [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)
+- [ContextForge compatibility scope](../../COMPATIBILITY.md)
 
 ## LLM gateway quick start
 

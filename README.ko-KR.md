@@ -25,7 +25,7 @@ Clever는 Java 25와 Netty를 기반으로 하는 AI 게이트웨이입니다. M
 
 ## 빠른 시작
 
-호환되는 POSIX 호스트 및 Java 25 런타임이 필요합니다. RC2는 GraalVM JDK 25.4 계열에서 빌드하고 검증했습니다. 아래 로컬 예제에서는 OpenSSL로 초기 로그인 자격 증명을 생성합니다.
+호환되는 POSIX 호스트 및 Java 25 런타임이 필요합니다. 0.3.42는 GraalVM JDK 25.4 계열에서 빌드하고 검증했습니다. 아래 로컬 예제에서는 OpenSSL로 초기 로그인 자격 증명을 생성합니다.
 
 ### 1. JVM 설치 패키지 다운로드, 검증 및 압축 해제
 
@@ -154,12 +154,11 @@ CLEVER_JVM_GC=ZGC
 
 프로젝트 문서 목록과 유지보수 규칙은 **[docs/README.ko-KR.md](docs/README.ko-KR.md)**에서 확인하세요. 상세 기술 명세는 링크된 영어 원문을 기준으로 합니다.
 
-- [현재 구현 상태와 남은 GA 검증 항목](docs/CURRENT_STATE.md)
 - [아키텍처 및 프로토콜 계약](docs/ARCHITECTURE.md)
 - [런타임 설정](docs/CONFIGURATION.md), [OAuth/보안](docs/OAUTH_SECURITY.md) & [스토리지](docs/STORAGE.md)
 - [운영 및 관측성](docs/OPERATIONS.md), [Workload ID 전파](docs/WORKLOAD_IDENTITY_PROPAGATION.md) & [알림 outbox 성능 근거](docs/NOTIFICATION_OUTBOX_PERFORMANCE.md)
 - [Native Image 엔지니어링](docs/NATIVE_IMAGE.md), [JVM GA](docs/jvm-ga.md) & [Native GA](docs/release-candidate.md)
-- [ContextForge 호환 범위](docs/COMPATIBILITY.md) & [과거 개발 기록](docs/archive/development-history.md)
+- [ContextForge 호환 범위](docs/COMPATIBILITY.md)
 
 기여자 및 에이전트 규칙은 [AGENTS.md](AGENTS.md)를 참고하세요. 릴리스 후보는 **정확한 커밋 및 실제 패키징된 바이너리**를 기준으로 검증되어야 하며, 단위 테스트 통과만으로 GA를 선언할 수 없습니다.
 
@@ -207,7 +206,7 @@ CLEVER_JVM_GC=ZGC
 
 이번 Clever 처리량은 AISIX 대비 list 3.83배, call 1.33배였습니다. AISIX는 컨테이너 메모리를 적게 사용했고 call P99와 P99.9도 조금 낮았습니다. 이전 Clever HTTP/1.1 Java 테스트 대비 list QPS는 3.3% 증가했고 call QPS는 5.9% 감소했습니다.
 
-[전체 비교, 이전 Java 결과 및 측정 기준](docs/benchmarks/README.ko-KR.md#java-comparison-500k) · [비교 시험 토폴로지와 리소스 설정](docs/benchmarks/README.ko-KR.md#java-comparison-topology) · [11월 25일 비교](docs/benchmarks/README.ko-KR.md#earlier-comparison)
+[전체 비교, 이전 Java 결과 및 측정 기준](docs/benchmarks/README.ko-KR.md#java-comparison-500k) · [비교 시험 토폴로지와 리소스 설정](docs/benchmarks/README.ko-KR.md#java-comparison-topology)
 
 ### 최대 힙만 명시한 Clever ZGC 재측정
 

@@ -5,15 +5,15 @@ The independent `JVM Release Candidate` and original `Release Candidate` workflo
 
 **UI scope:** The console includes multiple management workflows; implementation and acceptance status are tracked in [Console parity and acceptance status](CONSOLE_PARITY_STATUS.md). Menu presence or migrating widgets to Ant Design does not establish full frontend acceptance or backend/UI parity.
 
-## Proposed first JVM GA feature boundary (review required)
+## Published JVM installer
 
-This is a **release-scope proposal**, not an approved compatibility guarantee or
-proof that every branch is secure. Product and security owners must approve the
-final enabled/disabled list and verify the shipped **effective** configuration
-before making a public GA claim. The authoritative changing acceptance state is
-[GA ledger #72](https://github.com/funky-eyes/clever/issues/72). Use [Context Forge](COMPATIBILITY.md) only as a functional reference within the approved release scope. The completed [benchmark comparison](benchmarks/README.md#java-comparison-500k) is historical evidence.
+Download `clever-0.3.42-jvm.tar.gz`, `jvm-build-provenance.json` and `jvm-checksums.sha256` from the [0.3.42 release](https://github.com/funky-eyes/clever/releases/tag/0.3.42). Verify both files against the manifest with `sha256sum -c jvm-checksums.sha256` on Linux or `shasum -a 256 -c jvm-checksums.sha256` on macOS. The installer contains `lib/clever-core.jar`. See the [installation instructions](../distribution/README.md#0342-jvm-installer).
 
-| Category | Proposed first JVM GA commitment / action |
+## JVM release scope for review
+
+Product and security owners must approve the enabled features and verify the effective configuration of each candidate. The [0.3.42 release notes](https://github.com/funky-eyes/clever/releases/tag/0.3.42) describe the published JVM release. Use [Context Forge](COMPATIBILITY.md) as a functional reference within the approved scope.
+
+| Category | Proposed commitment or action |
 | --- | --- |
 | Core runtime | Java 25 shaded JVM distribution; authenticated Netty/MCP 2026-07-28 Tool discovery and calls, documented Local/Federated/OpenAPI examples, current RBAC/Workload checks, and JDBC on PostgreSQL/MySQL (**PostgreSQL** is the installed JVM default; MySQL requires an **independently supplied Connector/J 9.7.0** placed in operator-only `libs/`, with no extra driver path setting). The Clever JVM bundle must not include the GPLv2 MySQL driver. Evidence must be tied to the **final** release SHA, not this provisional statement. |
 | Operations | Exact-candidate startup, package/provenance, real SQL migration, JWT revocation, bounded two-JVM failure recovery and **documented** backup/upgrade limits. Multi-host load/soak and release-owner SLO acceptance remain blocked by [#86](https://github.com/funky-eyes/clever/issues/86). |
@@ -87,9 +87,9 @@ mandatory Keycloak E2E gate is justified for a profile excluded from first GA.
 
 ## Freeze the version
 
-For this prerelease, freeze the root Maven `<revision>` and `CleverVersion.VERSION` at the exact version `0.3.42-RC2`. All reactor modules inherit it via `${revision}`. Record the canonical commit and tree from the `0.3.42-RC2` release branch and run both ordinary JVM workflows on that commit. The GitHub Release tag is exactly `0.3.42-RC2`, with the same spelling as the Maven version and branch. Older prereleases retain their original version strings, tags and checksums.
+Freeze the Maven `<revision>` and `CleverVersion.VERSION` at the candidate version. Record the canonical commit and tree. Run both JVM workflows on that exact commit. Preserve all existing release tags and checksums.
 
-After both automatic checks are green on the canonical SHA, create the annotated `0.3.42-RC2` tag at that commit. Its push triggers the independent JVM RC gate. Other release candidates may use an annotated `jvm-rc-<VERSION>-<CANONICAL_SHA>` execution tag.
+After validation, use the independent JVM RC workflow with the exact SHA and version. The annotated execution tag format is `jvm-rc-<VERSION>-<CANONICAL_SHA>`.
 
 The general JVM RC workflow also supports a **one-shot candidate branch** named `jvm-rc-<VERSION>-<CANONICAL_SHA>`, created at the exact canonical commit. It verifies both the frozen Maven version and the exact checked-out commit against the ref name. A branch repointed to any other SHA fails the identity check. Use one trigger per candidate to avoid duplicate full JVM acceptance.
 
@@ -146,7 +146,7 @@ repackage or promote old candidate artifacts.
 The exact JVM RC artifact holds four verification files:
 
 - `clever-core-<VERSION>.jar`
-- `clever-0.3.42-RC2-jvm.tar.gz` — the exact RC2 JVM installer
+- `clever-0.3.42-jvm.tar.gz` for the portable 0.3.42 JVM installer
 - `jvm-candidate.txt` — SHA, tree, frozen Maven version, JVM runtime, Netty and Ant Design 6.6.5 versions, pinned HTTP/3 probe and toolchains/DB images
 - `jvm-checksums.sha256` — digests for the JAR, provenance and JVM deployment tarball
 
@@ -163,8 +163,7 @@ gh run download "$RUN_ID" \
 
 Run the independent verifier from the exact candidate checkout. Set
 `NETTY_VERSION` from the frozen source and candidate metadata.
-Use `--distribution-platform portable` for the installer from the
-`0.3.42-RC2` tag run. Other JVM RC runs produce the Linux-amd64 installer.
+Use `--distribution-platform portable` for the 0.3.42 JVM installer. Match the platform to the candidate workflow for other versions.
 
 ```bash
 python3 scripts/verify_jvm_release_artifacts.py \
@@ -185,8 +184,8 @@ has a 14-day retention period. Download it before expiry and retain verified
 copies for promotion. The workflow uses `contents: read` to access the
 candidate source.
 
-Before publication, verify the downloaded artifact against the `0.3.42-RC2` tag commit, including all checksums and the successful exact-candidate workflow. Record the scope and approvals in [GA ledger #72](https://github.com/funky-eyes/clever/issues/72) and the bounded HA evidence in [#86](https://github.com/funky-eyes/clever/issues/86).
+Before publication, verify the downloaded artifact against the exact candidate commit, including all checksums and the successful exact-candidate workflow. Record the scope and approvals in [GA ledger #72](https://github.com/funky-eyes/clever/issues/72) and the bounded HA evidence in [#86](https://github.com/funky-eyes/clever/issues/86).
 
-Manually publish a GitHub prerelease under the existing `0.3.42-RC2` tag with the verified installer bytes, `jvm-build-provenance.json` and `jvm-checksums.sha256`. The public checksum manifest covers the installer and provenance. The JAR is delivered inside the installer at `lib/clever-core.jar` and its digest is recorded in the provenance. Read back the GitHub assets, verify the tag and the three-file inventory, and run `sha256sum -c jvm-checksums.sha256` in the download directory. Stable promotion is a separate release-owner decision and requires another integrity check of its exact assets.
+For the published [0.3.42 release](https://github.com/funky-eyes/clever/releases/tag/0.3.42), verify the installer, `jvm-build-provenance.json` and `jvm-checksums.sha256` against the original tag. The public checksum manifest covers the installer and provenance. The JAR is delivered inside the installer at `lib/clever-core.jar` and its digest is recorded in the provenance. Read back the GitHub assets, verify the tag and the three-file inventory, and run `sha256sum -c jvm-checksums.sha256` in the download directory. Stable promotion is a separate release-owner decision and requires another integrity check of its exact assets.
 
 Native Image ships only after its separate exact-candidate Native build and runtime gate passes. The JVM GA release must not claim that evidence.
