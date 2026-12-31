@@ -28,3 +28,12 @@ test('language preference and browser language fallback', () => {
   assert.equal(translate('zh-CN', 'signIn'), '登录');
   assert.equal(translate('en-US', 'signIn'), 'Sign in');
 });
+
+test('sign-in and first-use journeys share the AI Gateway identity in both locales', () => {
+  for (const locale of ['en-US', 'zh-CN']) {
+    assert.equal(translate(locale, 'footer'), 'Clever · AI Gateway');
+    const paths = ['startModel', 'startMcp', 'startRest'].map(key => translate(locale, key));
+    assert.equal(new Set(paths).size, 3);
+    assert.ok(paths.every(label => label?.trim()));
+  }
+});

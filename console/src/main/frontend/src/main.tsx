@@ -28,6 +28,8 @@ import { wantsRawApiResponse } from './raw-response';
 import { PasswordPage } from './pages/PasswordPage';
 import { PasswordRecovery } from './pages/PasswordRecovery';
 import { consumeResetToken } from './password-data';
+import { initialSection, rememberStart } from './get-started';
+import { GetStarted } from './pages/GetStarted';
 import './style.css';
 
 type LoginFields = { username: string; password: string };
@@ -70,7 +72,7 @@ function Console({ locale, onLocaleChange }: {
   const [resetToken, setResetToken] = useState(() => { const value = initialResetToken; initialResetToken = null; return value; });
   const [showRecovery, setShowRecovery] = useState(Boolean(resetToken));
   const [tokenDraft, setTokenDraft] = useState('');
-  const [activeSection, setActiveSection] = useState<'gateways' | 'audit' | 'identity' | 'sessions' | 'a2a' | 'servers' | 'catalog' | 'tokens' | 'roots' | 'password' | 'plugins' | 'importExport' | 'grpc' | 'registry' | 'observability' | 'workloads' | 'llm'>('gateways');
+  const [activeSection, setActiveSection] = useState<'gateways' | 'audit' | 'identity' | 'sessions' | 'a2a' | 'servers' | 'catalog' | 'tokens' | 'roots' | 'password' | 'plugins' | 'importExport' | 'grpc' | 'registry' | 'observability' | 'workloads' | 'llm' | 'start'>(initialSection);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
 
@@ -138,7 +140,8 @@ function Console({ locale, onLocaleChange }: {
       storeSessionToken(body.access_token);
       setToken(body.access_token);
       setTokenDraft('');
-      setActiveSection('gateways');
+      if (initialSection() === 'start') setActiveSection('start');
+      else setActiveSection('gateways');
       setStatus({ type: 'success', key: 'sessionEstablished' });
     } catch (error) {
       if (!controller.signal.aborted) setStatus({ type: 'error', text: error instanceof Error ? error.message : String(error) });
@@ -158,7 +161,7 @@ function Console({ locale, onLocaleChange }: {
           onChange={onLocaleChange} options={[{ label: '简体中文', value: 'zh-CN' }, { label: 'English', value: 'en-US' }]} />
       </div>
       <main className="login-main">
-        <div className="login-intro"><span className="eyebrow">CLEVER · CONTROL PLANE</span>
+        <div className="login-intro"><span className="eyebrow">{t('footer')}</span>
           <Typography.Title>{t('welcomeTitle')}</Typography.Title>
           <Typography.Paragraph>{t('welcomeDescription')}</Typography.Paragraph>
         </div>
@@ -180,7 +183,7 @@ function Console({ locale, onLocaleChange }: {
           <div className="token-login"><Typography.Text type="secondary">{t('credentialsHint')}</Typography.Text>
             <Space.Compact block><Input.Password aria-label={t('tokenAria')} value={tokenDraft} autoComplete="off"
               onChange={event => setTokenDraft(event.target.value)} placeholder={t('tokenPlaceholder')} />
-              <Button disabled={busy || !tokenDraft.trim()} onClick={() => { clearStoredSessionToken(); setToken(tokenDraft.trim()); setTokenDraft(''); }}>{t('continueAction')}</Button>
+              <Button disabled={busy || !tokenDraft.trim()} onClick={() => { setActiveSection(initialSection()); clearStoredSessionToken(); setToken(tokenDraft.trim()); setTokenDraft(''); }}>{t('continueAction')}</Button>
             </Space.Compact>
           </div>
         </Card>}
@@ -189,14 +192,22 @@ function Console({ locale, onLocaleChange }: {
     </Layout>
   );
 
+  const sectionTitle = t(activeSection === 'start' ? 'navStart' : activeSection === 'gateways' ? 'navGateways' : activeSection === 'audit' ? 'navAudit' : activeSection === 'identity' ? 'navIdentity' : activeSection === 'a2a' ? 'navA2a' : activeSection === 'servers' ? 'navServers' : activeSection === 'catalog' ? 'navCatalog' : activeSection === 'llm' ? 'navLlm' : activeSection === 'tokens' ? 'navTokens' : activeSection === 'roots' ? 'navRoots' : activeSection === 'password' ? 'navPassword' : activeSection === 'plugins' ? 'navPlugins' : activeSection === 'importExport' ? 'navImportExport' : activeSection === 'grpc' ? 'navGrpc' : activeSection === 'registry' ? 'navRegistry' : activeSection === 'observability' ? 'navObservability' : activeSection === 'workloads' ? 'navWorkloads' : 'navSessions');
+
+  function navigate(section: typeof activeSection) {
+    if (activeSection === 'start' && section !== 'start') rememberStart();
+    setActiveSection(section);
+  }
+
   return (
     <Layout className="console-layout">
-      <Layout.Sider className="console-sidebar" width={224} breakpoint="lg" collapsedWidth="0">
+      <Layout.Sider className="console-sidebar" width={252} breakpoint="lg" collapsedWidth="0">
         <div className="sidebar-brand"><span className="brand-mark">C</span><Typography.Text strong className="brand">CLEVER</Typography.Text></div>
         <div className="sidebar-label">{t('workspace')}</div>
         <Menu mode="inline" selectedKeys={[activeSection]} onClick={({ key }) => {
-          if (key === 'gateways' || key === 'audit' || key === 'identity' || key === 'sessions' || key === 'a2a' || key === 'servers' || key === 'catalog' || key === 'tokens' || key === 'roots' || key === 'password' || key === 'plugins' || key === 'importExport' || key === 'grpc' || key === 'registry' || key === 'observability' || key === 'workloads' || key === 'llm') setActiveSection(key);
+          if (key === 'start' || key === 'gateways' || key === 'audit' || key === 'identity' || key === 'sessions' || key === 'a2a' || key === 'servers' || key === 'catalog' || key === 'tokens' || key === 'roots' || key === 'password' || key === 'plugins' || key === 'importExport' || key === 'grpc' || key === 'registry' || key === 'observability' || key === 'workloads' || key === 'llm') navigate(key);
         }} items={[
+          { key: 'start', label: t('navStart') },
           { key: 'observability', label: t('navObservability') },
           { key: 'gateways', label: t('navGateways') },
           { key: 'a2a', label: t('navA2a') },
@@ -227,10 +238,12 @@ function Console({ locale, onLocaleChange }: {
         </Layout.Header>
         <Layout.Content className="console-content">
           <div className="page-heading">
-            <Typography.Text type="secondary">{t('workspace')} / {t(activeSection === 'gateways' ? 'navGateways' : activeSection === 'audit' ? 'navAudit' : activeSection === 'identity' ? 'navIdentity' : activeSection === 'a2a' ? 'navA2a' : activeSection === 'servers' ? 'navServers' : activeSection === 'catalog' ? 'navCatalog' : activeSection === 'llm' ? 'navLlm' : activeSection === 'tokens' ? 'navTokens' : activeSection === 'roots' ? 'navRoots' : activeSection === 'password' ? 'navPassword' : activeSection === 'plugins' ? 'navPlugins' : activeSection === 'importExport' ? 'navImportExport' : activeSection === 'grpc' ? 'navGrpc' : activeSection === 'registry' ? 'navRegistry' : activeSection === 'observability' ? 'navObservability' : activeSection === 'workloads' ? 'navWorkloads' : 'navSessions')}</Typography.Text>
-            <Typography.Title level={2}>{t(activeSection === 'gateways' ? 'navGateways' : activeSection === 'audit' ? 'navAudit' : activeSection === 'identity' ? 'navIdentity' : activeSection === 'a2a' ? 'navA2a' : activeSection === 'servers' ? 'navServers' : activeSection === 'catalog' ? 'navCatalog' : activeSection === 'llm' ? 'navLlm' : activeSection === 'tokens' ? 'navTokens' : activeSection === 'roots' ? 'navRoots' : activeSection === 'password' ? 'navPassword' : activeSection === 'plugins' ? 'navPlugins' : activeSection === 'importExport' ? 'navImportExport' : activeSection === 'grpc' ? 'navGrpc' : activeSection === 'registry' ? 'navRegistry' : activeSection === 'observability' ? 'navObservability' : activeSection === 'workloads' ? 'navWorkloads' : 'navSessions')}</Typography.Title>
+            <Typography.Text type="secondary">{t('workspace')} / {sectionTitle}</Typography.Text>
+            <Typography.Title level={2}>{sectionTitle}</Typography.Title>
           </div>
-        {activeSection === 'gateways' ? (
+        {activeSection === 'start' ? (
+          <GetStarted key={token} api={api} t={t} open={navigate} />
+        ) : activeSection === 'gateways' ? (
           <GatewayPage api={api} authenticated={Boolean(token)} t={t} />
         ) : activeSection === 'a2a' ? (
           <A2APage api={api} authenticated={Boolean(token)} t={t} />

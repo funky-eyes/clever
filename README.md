@@ -12,13 +12,34 @@ Route, secure and observe your AI infrastructure from one place.
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
-<img src="docs/images/clever-console-preview.png" alt="Clever console preview" width="920">
+**[Model routing](docs/guide/en-US/console.md#models)** · **[MCP & agents](docs/guide/en-US/console.md#mcp)** · **[Try Docker without a model key](examples/docker-quickstart/README.md)**
+
+<a href="docs/guide/en-US/console.md"><img src="docs/guide/images/start-en.png" alt="Get started with a model, an MCP service or a REST API" width="920"></a>
 
 <sub>Console preview · fictional data, not a backend verification</sub>
 
 </div>
 
-**Release:** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · Native Image is not included. `main` is 0.4.0-SNAPSHOT; its documentation may describe newer capabilities. [Release notes](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md).
+[Illustrated console guide](docs/guide/en-US/console.md) · [Upgrade to 0.4.0](docs/releases/0.4.0.md)
+
+<details>
+<summary>MCP services, model failover and team budgets</summary>
+
+**Discover tools from registered MCP services**
+
+[![Discover tools from registered MCP services](docs/guide/images/gateways-en.png)](docs/guide/en-US/console.md#mcp)
+
+**A request switches to the backup provider after a rate limit**
+
+[![A request switches to the backup provider after a rate limit](docs/guide/images/llm-explain-en.png)](docs/guide/en-US/console.md#models)
+
+**Team spend, holds and remaining budget**
+
+[![Team spend, holds and remaining budget](docs/guide/images/llm-budget-en.png)](docs/guide/en-US/console.md#budget)
+
+</details>
+
+**Clever 0.4.0 JVM · Release preview** · Linux x86-64 · GraalVM JDK 25 · [Release notes](docs/releases/0.4.0.md)
 
 ## What can you build?
 
@@ -33,8 +54,6 @@ Route, secure and observe your AI infrastructure from one place.
 <a id="capabilities"></a>
 
 ## Capabilities
-
-The following describes the development branch, not a guarantee that every feature is in 0.3.42.
 
 | Area | What Clever supports |
 | --- | --- |
@@ -52,21 +71,28 @@ The following describes the development branch, not a guarantee that every featu
 >
 > Imports a sample OpenAPI document and checks the read-only result with the JVM release. The first run builds a local image.
 
-Use a compatible POSIX host and a Java 25 runtime. The 0.3.42 JVM release was built and tested on the GraalVM JDK 25.4 release line. The local example below uses OpenSSL to create private bootstrap credentials.
+Use Linux x86-64 with GraalVM JDK 25. The local example uses OpenSSL to generate credentials.
 
 ### 1. Download, verify, and extract the JVM installer
 
-Download `clever-0.3.42-jvm.tar.gz`, `jvm-checksums.sha256` and `jvm-build-provenance.json` together from the [0.3.42 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42). The installer includes `lib/clever-core.jar`. The [distribution guide](distribution/README.md#build-an-installation-archive-with-maven) covers development builds from source.
+Once 0.4.0 is published on [GitHub Releases](https://github.com/funky-eyes/clever/releases), download these four files from the same release into one directory. For a preview, use all four files from one verified 0.4.0 candidate.
+
+- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-core-0.4.0.jar`
+- `jvm-candidate.txt`
+- `jvm-checksums.sha256`
+
+[Build a development installer from source](distribution/README.md#build-an-installation-archive-with-maven)
 
 ```bash
 sha256sum -c jvm-checksums.sha256
 ```
 
-On macOS, use `shasum -a 256 -c jvm-checksums.sha256`. After both digests verify, unpack the installer.
+Check that all three digests pass and that `jvm-candidate.txt` identifies the expected version, commit and tree before extracting.
 
 ```sh
-tar -xzf clever-0.3.42-jvm.tar.gz
-cd clever-0.3.42-jvm
+tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
+cd clever-0.4.0-jvm-linux-amd64
 ```
 
 <a id="configure-and-run-locally"></a>
@@ -102,7 +128,7 @@ EOF
 
 ### 3. Start Clever and check health
 
-After saving `conf/clever.properties`, run this command from the extracted installer directory (`clever-0.3.42-jvm/`).
+After saving `conf/clever.properties`, run this command from the extracted installer directory (`clever-0.4.0-jvm-linux-amd64/`).
 
 ```sh
 ./bin/clever run

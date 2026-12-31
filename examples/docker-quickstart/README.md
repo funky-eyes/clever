@@ -1,8 +1,10 @@
 # Try Clever locally with Docker
 
+> **Clever 0.4.0 JVM** · The launcher switches to the 0.4.0 archive after publication and checksum verification. Before that switch, the default demo uses the pinned public build.
+
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
-Run the published Clever **0.3.42 JVM** distribution with a temporary in-memory
+Run the published Clever **JVM** distribution with a temporary in-memory
 database, a generated administrator password and a local MCP fixture. This is a
 disposable demonstration: no model provider account, external database or Java
 installation is required on the host.
@@ -12,7 +14,7 @@ installation is required on the host.
 - Docker Engine **28 or newer**, running locally through a Unix-socket Docker
   context; `curl`, `sha256sum` or `shasum`, and a POSIX shell.
 - A checkout of this repository, an Internet connection, and a free host TCP port
-  6011. The first run downloads the published 0.3.42 archive and builds a local
+  6011. The first run downloads the published JVM archive and builds a local
   image; no prepublished Clever image is assumed.
 - Optional: Python 3 on the host for the automated check below. It uses only the
   standard library.
@@ -23,14 +25,20 @@ remote Docker contexts. See [Docker port publishing](https://docs.docker.com/eng
 
 ## Start
 
-From the repository root:
+To try a reviewed **0.4.0 JVM candidate** on Linux x86-64, set `REVIEWED_SHA256` to the archive digest from the approved candidate evidence. Use the following command in place of the default launch. It checks the local archive and its manifest before building `clever-local-demo:0.4.0`. Obtain the archive and digest through trusted channels.
+
+```sh
+./examples/docker-quickstart/run.sh --candidate ./clever-0.4.0-jvm-linux-amd64.tar.gz "$REVIEWED_SHA256"
+```
+
+Use the following command for the pinned public build.
 
 ```sh
 ./examples/docker-quickstart/run.sh
 ```
 
 The script verifies the exact release archive's SHA-256, builds the local image
-`clever-local-demo:0.3.42`, and starts it in the foreground. The first image build
+`clever-local-demo:published`, and starts it in the foreground. The first image build
 can take time. Wait for `Clever local demo ready` before continuing. The command
 publishes **only** `127.0.0.1:6011` on the Docker host; Clever listens on the
 container interface so Docker can forward that port. Other processes with access
@@ -102,7 +110,7 @@ server. For a two-upstream example see [MCP first request](../mcp-first-request/
 Press Ctrl-C in the first terminal, or run `docker stop clever-local-demo`. The
 container is removed by `--rm`; the in-memory database, temporary password and
 credentials are lost. Your Docker logging driver may retain forwarded logs. The
-locally built image remains cached; remove it with `docker image rm clever-local-demo:0.3.42` if desired.
+locally built image remains cached. Remove the default image with `docker image rm clever-local-demo:published` if desired.
 
 The demo uses cleartext HTTP, an ephemeral H2 database, a loopback upstream
 allowlist and a non-default warmup setting. It ignores inherited `CLEVER_*`

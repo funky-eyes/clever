@@ -1,88 +1,58 @@
 # Clever 배포 및 사용 가이드
 
-등록된 LLM HTTP 경로와 Realtime/FunASR WebSocket 연결에서는 검증된 JDBC 플러그인 런타임 정책을 호출자 권한 및 라우팅과 같은 백그라운드 트랜잭션 스냅샷에서 읽습니다. 활성 HTTP 훅은 실행하고 비활성 훅은 건너뜁니다. 세대가 바뀌거나 스냅샷을 사용할 수 없으면 훅이나 업스트림 호출을 재실행하지 않고 요청을 거부합니다. 사용자 정의 런타임 저장소는 기존 동작을 유지하며, 활성 LLM 캐시는 요청 중 데이터베이스에 접근할 수 있습니다. 마운트된 통과 경로 후보에도 이 정책이 적용되므로 스냅샷을 사용할 수 없으면 알 수 없는 경로가 503을 반환할 수 있습니다. LLM HTTP 핸들러의 처리 시작 후 정책이 바뀌면 게이트웨이는 결과를 알 수 없는 HTTP 409와 `retryable:false`, `x-should-retry:false`를 반환하며 요청을 재실행하지 않습니다. 아직 전송하지 않은 스트림은 중단합니다. 클라이언트는 결과가 불확실하므로 자동 재시도하면 안 됩니다. FunASR 핸드셰이크가 업그레이드되기 전에 정책 세대가 바뀌면 HTTP 503을 반환합니다.
+[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
 
-Tool 또는 A2A 플러그인 바인딩이 있어도 지원되는 MCP 목록 요청, 서버 검색 및 취소 알림은 스냅샷을 사용하며 전역 MCP 훅을 실행합니다. `tools/call`은 데이터베이스 경로로 돌아갈 수 있습니다.
+Clever는 모델과 MCP 서비스, 에이전트를 연결하는 자체 호스팅 AI 게이트웨이입니다. 0.4.0은 Java 25 JVM을 대상으로 하며 Native Image는 별도로 출시합니다.
 
-카탈로그 Tool의 팀 바인딩은 백그라운드의 일관된 트랜잭션에서 데이터베이스 규칙대로 최대 256개의 팀/Tool 조합과 일치하는 바인딩 20,000개까지 미리 해석합니다. 상한 이내이고 지원되지 않는 Agent 바인딩이 없으면 스냅샷을 사용할 수 있습니다. Tool 바인딩이 있는 Direct Proxy 동적 호출, 상한 초과 등은 기존 데이터베이스 경로를 사용하며 스냅샷에 없는 대상은 거부합니다.
+## 첫 요청 보내기
 
-Agent의 `on_error: fail` 및 `ignore` 바인딩도 같은 트랜잭션에서 최대 256개의 팀/Agent 조합과 일치하는 바인딩 20,000개까지 미리 해석합니다. `on_error: disable`은 실패 후 영구 비활성화가 필요하므로 데이터베이스 경로를 유지합니다.
+1. [모델을 연결하고 요청에 응답한 공급자 확인하기](console.md#models)
+2. [MCP 서비스를 등록하고 클라이언트에 표시되는 도구 확인하기](console.md#mcp)
+3. [OpenAPI 작업을 미리 보고 읽기 전용 도구 호출하기](console.md#openapi)
 
-실험적인 Gateway/Tool 스냅샷 섀도 모드는 기본적으로 꺼져 있으며 MCP 요청의 데이터베이스 조회를 줄이지 않습니다. 설정과 제한 사항은 [설명](../../snapshot-shadow.md)을 참조하세요.
+[화면으로 보는 콘솔 가이드](console.md) · [0.4.0으로 업그레이드](../../releases/0.4.0.md)
 
-운영 MCP 스냅샷은 섀도 모드와 별개입니다. 전역 비활성화된 플러그인을 다시 활성화한 후에도 스냅샷 요청은 갱신 또는 만료 전까지 비활성 상태를 볼 수 있습니다. 정상 상태의 최대 유효 기간은 기본 5초이며 `CLEVER_SNAPSHOT_MAX_STALENESS_MS`로 조정합니다. 데이터베이스가 새 스냅샷을 제공할 수 없으면 운영 MCP는 마지막으로 성공한 스냅샷을 기본 최대 1시간 사용합니다. 이 시간은 `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS`로 조정할 수 있으며 그동안 권한 취소가 반영되지 않을 수 있습니다. 데이터베이스 프록시와 복제 지연은 별도로 검증해야 합니다.
-
-MCP, LLM, 파일, 작업, 동영상, 거버넌스 및 섀도 스냅샷의 기본 갱신 주기는 5초입니다. `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS`로 변경할 수 있습니다. 스케줄러는 현재 스냅샷이 만료되기 전에 다음 스냅샷을 불러올 시간을 확보합니다.
-
-사용자가 위임한 API Token을 사용하면 프로그램이 사용자가 허용한 범위에서 모델을 호출할 수 있습니다. 예를 들어 팀 스크립트는 팀원이 로그인 상태를 유지하지 않아도 해당 팀원이 발급한 토큰을 사용할 수 있습니다. 팀원이 호출 권한을 잃으면 게이트웨이는 변경 사항을 확인한 시점부터 토큰을 거부합니다.
-
-스냅샷을 사용하면 대상 MCP 요청의 기본값은 `CLEVER_MCP_AUTHORIZATION_MODE=memory`입니다. 각 복제본은 검증된 스냅샷으로 위임된 API Token, 소유자, 팀 멤버십과 역할을 확인합니다. 권한 취소는 각 복제본이 변경 사항을 포함한 스냅샷을 성공적으로 갱신한 후 적용되며 데이터베이스 장애 시 지연될 수 있습니다. 기존의 실시간 검증을 유지하려면 `CLEVER_MCP_AUTHORIZATION_MODE=database`를 설정하세요. `memory`를 명시하면 시작할 때 스냅샷을 지원하고 활성화해야 합니다.
-
-LLM 데이터 플레인에서는 사용자가 위임한 API Token과 이 토큰에 매핑된 OIDC 호출자에게 기본적으로 [스냅샷 권한 확인](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode)을 적용합니다. 관리 API, 직접 A2A 호출, 기존 MCP 경로 및 `database` 모드의 데이터 플레인에서는 요청마다 데이터베이스에서 토큰, 계정 상태, 팀 멤버십 및 역할 권한을 확인합니다. 직접 조회가 필요한데 권한 저장소에 접근할 수 없으면 업스트림으로 보내지 않고 HTTP 503을 반환합니다. 이미 전송한 요청은 취소할 수 없습니다. Bootstrap 주체의 API Token에는 계속 bootstrap 신뢰 앵커 설정이 필요합니다.
-
-로컬 `prompts/get`과 `resources/read`는 로컬 해시가 정규 형식이고 고유하며 인증과 정책이 지원되면 스냅샷을 사용할 수 있습니다. 연합 행이 있으면 모든 연합 해시가 정규 형식이어야 하며, Resource 읽기는 설치된 플러그인이 전역 비활성화되어야 하고 완전히 검증된 대상 해시와 충돌하지 않아야 합니다. 모호하거나 지원되지 않는 요청은 기존 데이터베이스 경로를 사용합니다.
-
-
-조건을 충족하는 로컬 요청에서 이미 매핑되어 활성화됐고 일치하는 대기 초대가 없는 OIDC 사용자는 인증, 권한, 리소스와 플러그인 정책에 같은 스냅샷을 사용할 수 있습니다. 최초 프로비저닝과 초대 수락은 데이터베이스 경로를 사용합니다. OIDC 서명 키 검색이나 갱신은 ID 공급자에 연결할 수 있습니다.
-
-완전히 검증된 확장 알림은 `Mcp-Method` 헤더가 없거나 확장 헤더를 사용하고, 플러그인이 없거나 전역 비활성화되어 있으며, 인증과 정책이 지원되고 Direct Proxy를 선택하지 않은 경우 인증 스냅샷을 사용할 수 있습니다. 다른 알림은 기존 경로를 유지하며 `notifications/initialized`는 계속 지원하지 않습니다. HTTP 사전/사후 훅이 설치되지 않은 경우 지원되는 알림은 전역 MCP 플러그인이 활성화되어도 검증된 운영 스냅샷을 사용하며 선택한 세대의 MCP 사전 요청 훅을 실행합니다. 전체 플러그인 체인 실행 전후에 세대와 호출자를 확인하며 개별 훅 사이에서는 확인하지 않습니다. 세대 변경 또는 권한 취소가 관찰되면 요청을 거부하고 훅을 다시 실행하지 않습니다.
-
-조건을 충족하는 로컬 Prompt/Resource 읽기는 활성 HTTP, MCP 및 가져오기 훅에 동일한 스냅샷을 사용합니다. 훅 실행 중 세대 변경이 감지되면 훅을 재실행하지 않고 요청을 거부합니다. 플러그인 자체의 외부 접근은 이 보장에 포함되지 않습니다. 검증된 확장 알림에는 별도의 조건이 적용되며 다른 경로에서는 동기 데이터베이스 접근이 남을 수 있습니다.
-
-조건을 충족하는 루트 및 Virtual Server의 카탈로그 Tool `tools/list`, `tools/call`은 검증되고 매핑된 OIDC 사용자를 포함해 호출자와 HTTP 플러그인 정책의 동일한 세대를 사용합니다. Tool 처리 시작 후 세대가 변경되면 해당 요청 ID와 `outcome: unknown`, `retryable: false`가 포함된 MCP 오류를 반환하므로 자동 재전송하지 마세요. 지원하지 않는 정책은 HTTP와 업무 처리 모두 기존 데이터베이스 경로를 사용합니다. OIDC 최초 계정 생성, 초대 처리 및 Task 저장도 기존 데이터베이스 경로를 사용합니다.
-
-운영 MCP 스냅샷을 사용하는 gRPC Tool 목록 조회와 호출은 서비스 등록 정보와 Reflection 결과를 메모리에서 읽습니다. gRPC 관리 API, Tool 미리 보기, 기존 MCP의 gRPC 경로는 요청 시 데이터베이스를 조회합니다. 실행 중인 인스턴스에서 조건을 충족하는 직접 A2A 호출에도 동일한 장애 시 사용 기한이 적용되며, 전송 전에 현재 스냅샷으로 호출자와 Agent를 다시 확인합니다. 스냅샷이 없거나 만료되면 HTTP 503을 반환합니다. 기존 A2A 경로와 프로세스 시작에는 데이터베이스 연결이 필요합니다. [데이터베이스 장애 시 경로별 동작](../../CONFIGURATION.md#database-outage-behavior-by-route)
-
-Gateway 서킷 브레이커 정책은 저장되고 백그라운드에서 갱신됩니다. 상태와 반개방 탐색은 복제본별로 독립적이며 상태 조회와 초기화는 해당 관리 요청을 처리한 복제본에만 적용됩니다. 정책을 설정하지 않으면 요청을 제한하지 않습니다. 정책 변경은 스냅샷 갱신 후 적용되며 스냅샷을 사용할 수 없거나 만료되면 요청을 거부합니다.
-
-선택적인 Tool 서킷 브레이커 플러그인도 이동 시간창과 반개방 탐색을 복제본별로 관리합니다. 복제본을 재시작하면 로컬 상태가 초기화됩니다.
-
-MCP 및 Tool 속도 제한은 설정하지 않으면 비활성화됩니다. 각 복제본은 Bucket4j 토큰 버킷으로 독립적으로 계산하고 재시작 시 초기화하므로 복제본 수가 늘면 전체 허용량도 늘 수 있습니다. Tool 바인딩은 `backend: memory`와 `algorithm: token_bucket`만 지원하며 기존 `fixed_window`와 `sliding_window` 설정은 직접 변경해야 합니다.
-
-MCP의 `requests`는 `window`마다 보충되는 토큰 수이자 버킷 용량입니다. 유휴 상태 후에는 최대 그 수만큼 한꺼번에 허용합니다. 이는 정확한 슬라이딩 윈도나 복제본 간 공유 할당량이 아닙니다.
-
-선택적인 MCP 데이터 평면 감사는 제한된 메모리 큐에서 백그라운드로 저장하며 직접 A2A 감사는 별도로 활성화됩니다. 큐 기본 크기는 10,000건(`CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY`)이며 가득 차면 새 기록을 버립니다. 쓰기 실패 후 기본적으로 최대 3회 재시도하고(`CLEVER_DATA_PLANE_AUDIT_MAX_RETRIES`) 간격은 1초(`CLEVER_DATA_PLANE_AUDIT_RETRY_INTERVAL_MS`, 밀리초 단위)입니다. 재시도에 같은 기록 ID를 사용하며 횟수를 소진하면 버립니다. 종료 시 제한된 시간 동안 큐 비우기를 시도하지만 충돌이나 강제 종료로 기록이 손실될 수 있습니다. `clever_audit_data_plane_dropped_total` 및 `clever_audit_writes_failed_total`을 모니터링하세요. 무손실은 보장되지 않습니다.
-
-직접 A2A 호출 감사는 MCP 감사 설정과 관계없이 활성화되며 같은 큐를 사용합니다.
+> **0.4.0의 기본 과금 모드인 `memory`에서는 하나의 게이트웨이만 LLM 요청을 받아야 합니다. 여러 게이트웨이가 동시에 요청을 처리하고 예산을 공유하려면 모두 `CLEVER_LLM_ACCOUNTING_MODE=database`로 설정하세요. 시작하기 전에 기존 `local` 값을 제거하세요.**
 
 ## 설정 파일
 
 `conf/clever.properties.example`을 `conf/clever.properties`로 복사하고 `clever.jwt.secret`, `clever.bootstrap.admin.username`, `clever.bootstrap.admin.password` 등을 설정합니다. JAR를 직접 실행할 때는 작업 디렉터리의 `clever.properties`를 사용할 수 있습니다. `CLEVER_CONFIG_FILE`로 다른 파일을 지정할 수 있습니다. `CLEVER_JWT_SECRET` 등의 환경 변수가 파일 설정보다 우선하며, 마지막으로 기본값이 적용됩니다. 비밀 정보가 포함된 파일의 권한을 보호하세요. 기존 `conf/clever.env`도 지원합니다.
 
-
 초기 관리자 비밀번호는 계정을 처음 만들 때만 사용되며, 설정을 변경해도 기존 계정의 비밀번호는 재설정되지 않습니다. 유효한 대화형 세션에서 `POST /users/me/change-password`로 변경하면 기존 세션이 취소됩니다. 시작 설정을 변경한 후 재시작하세요.
-[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
-
-Clever는 Java/GraalVM 데이터 플레인과 JDBC 기반 제어 플레인을 사용하는 MCP 게이트웨이입니다. JVM 및 AOT(Native Image) 배포 패키지는 동일한 디렉터리 구조와 운영 스크립트를 공유합니다.
 
 ## 배포 패키지 선택
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.42-jvm.tar.gz` | 호환되는 Java 25 런타임이 필요합니다(빌드 검증에는 GraalVM JDK 25 사용). JDK는 패키지에 포함되지 않습니다. |
+| JVM | `clever-0.4.0-jvm-linux-amd64.tar.gz` | 호환되는 Java 25 런타임이 필요합니다(빌드 검증에는 GraalVM JDK 25 사용). JDK는 패키지에 포함되지 않습니다. |
 | AOT | `clever-<version>-aot-linux-amd64.tar.gz` | Java 없이 실행되는 Linux amd64 네이티브 바이너리입니다. 호환되는 시스템 라이브러리와 별도의 Native Image 릴리스 검증이 필요합니다. |
 
 `main` 소스에서 빌드한 JVM 설치 패키지의 파일명은 `clever-<version>-jvm-linux-amd64-worktree.tar.gz`입니다. `main` 패키징 도구로 고정 버전의 Linux amd64 JVM 후보를 만들면 파일명은 `clever-<version>-jvm-linux-amd64.tar.gz`입니다. [소스 패키징](../../../distribution/README.md#build-an-installation-archive-with-maven)
 
 JVM 패키지에는 PostgreSQL과 개발용 H2가 포함되며, MySQL을 사용하려면 별도로 구한 Connector/J를 `libs/`에 넣어야 합니다. Native는 PostgreSQL만 지원합니다. Connector/J를 네이티브 실행 파일에 재배포할 권한이 확인되지 않았고 H2도 PostgreSQL 전용 배포 범위에 포함되지 않기 때문입니다. 이는 배포 범위의 선택이며 GraalVM의 제약이 아닙니다. 두 설치 패키지는 PostgreSQL 및 보안 기본값과 설정 파일·환경 변수 우선순위가 같으며, Native 실행 파일을 직접 실행할 때는 PostgreSQL을 명시적으로 설정해야 합니다.
 
-> 0.3.42의 GitHub Release는 `lib/clever-core.jar`가 포함된 JVM 설치 패키지를 제공합니다. 설치 패키지에는 프로젝트의 `LICENSE`와 `NOTICE`가 포함됩니다. Native Image는 별도의 릴리스 검증을 거칩니다. [0.3.42](https://github.com/funky-eyes/clever/releases/tag/0.3.42)
+> 0.4.0 JVM 설치 파일에는 `lib/clever-core.jar`, `LICENSE`, `NOTICE`가 포함됩니다. Native Image는 별도로 출시됩니다.
 
 <a id="압축-해제-및-실행"></a>
 
 ## 다운로드 및 압축 해제
 
-릴리스 페이지에서 `clever-0.3.42-jvm.tar.gz`, `jvm-checksums.sha256`, `jvm-build-provenance.json`을 같은 디렉터리에 다운로드합니다. 검증이 끝나면 압축을 풉니다.
+0.4.0이 출시되면 [GitHub Releases](https://github.com/funky-eyes/clever/releases)의 0.4.0 항목에서 아래 파일 네 개를 같은 디렉터리에 다운로드합니다. 출시 전에는 검증된 동일한 0.4.0 후보 빌드의 파일을 사용합니다.
+
+- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-core-0.4.0.jar`
+- `jvm-candidate.txt`
+- `jvm-checksums.sha256`
 
 ```bash
 sha256sum -c jvm-checksums.sha256
 ```
 
-macOS에서는 `shasum -a 256 -c jvm-checksums.sha256`을 사용합니다. 두 파일 모두 확인되면 압축을 풉니다.
+세 체크섬이 모두 일치하고 `jvm-candidate.txt`의 버전, 커밋, 소스 트리가 올바른지 확인한 후 압축을 풉니다.
 
 ```sh
-tar -xzf clever-0.3.42-jvm.tar.gz
-cd clever-0.3.42-jvm
+tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
+cd clever-0.4.0-jvm-linux-amd64
 ```
 
 ## 안전한 설정
@@ -167,6 +137,37 @@ Direct Proxy의 `tools/call`은 Tool 실행 전 플러그인을 적용하고 전
 https://your-clever-host.example/console/
 ```
 
+<a id="llm-start"></a>
+
+## LLM 게이트웨이 설정
+
+AISIX OSS에서 이전하기 전에 공급자별 [LLM 동작 비교표](../../llm-aisix-matrix/README.md)와 [후속 변경 사항](../../llm-aisix-matrix/evidence.md)을 확인하세요. 각 게이트웨이 복제본은 분당 요청 수와 동시 요청 수를 개별적으로 제한합니다. 데이터베이스 집계 모드에서는 분당 및 일일 토큰 예약 한도를 공유할 수 있습니다.
+
+1. 이 예제에서는 게이트웨이 하나를 시작합니다. 플랫폼 관리자로 `/console/`에 로그인하고 **LLM gateway → Platform catalog**를 엽니다.
+2. **Providers**에서 업스트림 URL과 자격 증명을 등록합니다. **Model aliases**에서 `chat` 별칭을 생성하고 공급자와 업스트림 모델 ID를 지정합니다. 팀별 접근이 필요하면 **Manage team access**에서 모델을 부여합니다. 저장된 키가 있는 상태에서 업스트림 URL을 바꾸려면 키를 교체하거나 지워야 합니다.
+3. **Platform catalog → Caller tokens**에서 호출자 토큰을 만들고 `chat`을 허용합니다. 한 번만 표시되는 토큰은 비밀 관리 도구에 저장합니다. 모델 목록이 비어 있으면 호출할 수 있는 모델이 없습니다. 교체할 때는 새 토큰을 발급하고 클라이언트를 전환한 다음 기존 토큰을 취소합니다. **Granted models**에서 모델 접근 권한을 수정하거나 같은 토큰을 일시 정지하고 다시 활성화할 수 있습니다. 재활성화 후 기존 토큰 값을 사용하며, 사용량과 할당량은 같은 호출자 ID로 관리됩니다.
+4. **Quotas**에서 모델을 선택하거나 호출자 토큰 ID를 입력한 후 RPM, 동시 실행 수, TPM, UTC 일일 토큰 한도를 양의 정수로 지정합니다. 빈 값은 한도를 해제합니다. **Usage**에서 모델과 호출자로 조회합니다. 플랫폼 카탈로그에는 전역 `llm.manage`가 필요합니다. 팀 읽기에는 `llm.read`, 변경에는 `llm.manage`, 토큰 관리에는 권한 있는 관리 세션이 필요합니다.
+
+OpenAI Python SDK를 설치하고 `CLEVER_BASE_URL`에 게이트웨이 기본 주소, `CLEVER_CALLER_TOKEN`에 호출자 토큰을 설정합니다.
+
+```python
+import os
+from openai import OpenAI
+
+with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
+            api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
+    print([m.id for m in client.models.list().data])
+    chat = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
+    print(client.chat.completions.create(**chat).choices[0].message.content)
+    with client.chat.completions.create(**chat, stream=True,
+            stream_options={"include_usage": True}) as stream:
+        for chunk in stream:
+            if chunk.choices:
+                print(chunk.choices[0].delta.content or "", end="")
+            elif chunk.usage:
+                print(chunk.usage.total_tokens)
+```
+
 ## MCP 백엔드 등록
 
 인증한 뒤 콘솔 또는 관리 API에서 연결 가능한 MCP 백엔드를 등록합니다. 백엔드에 따라 별도의 OAuth 승인이 필요합니다. 검색과 접근에는 RBAC, 가시성, OAuth 및 아웃바운드 네트워크 정책이 적용됩니다.
@@ -243,7 +244,6 @@ ID/API 토큰 관리 응답에는 인증 실패를 포함하여 `Cache-Control: 
 
 **팀 검색:** `GET /teams?search_query=engineering`은 현재 호출자가 볼 수 있는 팀만 대상으로 이름 또는 설명에서 대소문자를 구분하지 않고 부분 문자열을 검색합니다(최대 500자). 검색어가 없거나 공백이면 기존 전체 목록을 반환하고, 중복 매개변수·제어 문자·초과 길이는 HTTP 400으로 거부합니다. 검색을 통해 권한이 없는 팀이 노출되지 않습니다. 상위 서비스의 `slug`, 커서 및 `skip`/`limit` 페이지네이션은 아직 지원하지 않으므로 ContextForge 팀 검색과는 **부분 호환** 상태입니다.
 
-
 사용자 목록에서 로컬 대화형 세션으로 일반 전역 `platform_viewer` 역할을 추가할 수 있습니다. 기존 역할을 대체하지 않으며 현재 API는 전역 역할 조회나 취소를 제공하지 않습니다. 최종 권한 검사는 서버에서 수행합니다.
 
 ## 감사 로그
@@ -294,41 +294,53 @@ systemd/Docker에서는 포그라운드 `run`을 권장합니다. 수동 백그�
 - HTTP/3 실패: 인증서, 호스트 이름 검증 및 UDP 포트를 확인하세요.
 - 잠금 또는 심볼릭 링크 오류: 실행 상태를 확인하고 실제 디렉터리를 사용하세요. 활성 잠금을 임의로 제거하지 마세요.
 
-## 관련 기술 문서
+## 스냅샷, 플러그인 및 요청 제한 고급 설정
 
-- [Clever distribution](../../../distribution/README.md)
-- [JVM release gate](../../jvm-ga.md)
-- [JVM/AOT release candidate](../../release-candidate.md)
-- [ContextForge 호환 범위](../../COMPATIBILITY.md)
+등록된 LLM HTTP 경로와 Realtime/FunASR WebSocket 연결에서는 검증된 JDBC 플러그인 런타임 정책을 호출자 권한 및 라우팅과 같은 백그라운드 트랜잭션 스냅샷에서 읽습니다. 활성 HTTP 훅은 실행하고 비활성 훅은 건너뜁니다. 세대가 바뀌거나 스냅샷을 사용할 수 없으면 훅이나 업스트림 호출을 재실행하지 않고 요청을 거부합니다. 사용자 정의 런타임 저장소는 기존 동작을 유지하며, 활성 LLM 캐시는 요청 중 데이터베이스에 접근할 수 있습니다. 마운트된 통과 경로 후보에도 이 정책이 적용되므로 스냅샷을 사용할 수 없으면 알 수 없는 경로가 503을 반환할 수 있습니다. LLM HTTP 핸들러의 처리 시작 후 정책이 바뀌면 게이트웨이는 결과를 알 수 없는 HTTP 409와 `retryable:false`, `x-should-retry:false`를 반환하며 요청을 재실행하지 않습니다. 아직 전송하지 않은 스트림은 중단합니다. 클라이언트는 결과가 불확실하므로 자동 재시도하면 안 됩니다. FunASR 핸드셰이크가 업그레이드되기 전에 정책 세대가 바뀌면 HTTP 503을 반환합니다.
 
-## LLM 게이트웨이 설정
+Tool 또는 A2A 플러그인 바인딩이 있어도 지원되는 MCP 목록 요청, 서버 검색 및 취소 알림은 스냅샷을 사용하며 전역 MCP 훅을 실행합니다. `tools/call`은 데이터베이스 경로로 돌아갈 수 있습니다.
 
-AISIX OSS에서 이전하기 전에 공급자별 [LLM 동작 비교표](../../llm-aisix-matrix/README.md)와 [후속 변경 사항](../../llm-aisix-matrix/evidence.md)을 확인하세요. 각 게이트웨이 복제본은 분당 요청 수와 동시 요청 수를 개별적으로 제한합니다. 데이터베이스 집계 모드에서는 분당 및 일일 토큰 예약 한도를 공유할 수 있습니다.
+카탈로그 Tool의 팀 바인딩은 백그라운드의 일관된 트랜잭션에서 데이터베이스 규칙대로 최대 256개의 팀/Tool 조합과 일치하는 바인딩 20,000개까지 미리 해석합니다. 상한 이내이고 지원되지 않는 Agent 바인딩이 없으면 스냅샷을 사용할 수 있습니다. Tool 바인딩이 있는 Direct Proxy 동적 호출, 상한 초과 등은 기존 데이터베이스 경로를 사용하며 스냅샷에 없는 대상은 거부합니다.
 
-1. 두 복제본에 같은 기본 데이터베이스, JWT 서명 키, 암호화 키를 설정합니다. 플랫폼 관리자로 `/console/`에 로그인하고 **LLM gateway → Platform catalog**를 엽니다.
-2. **Providers**에서 업스트림 URL과 자격 증명을 등록합니다. **Model aliases**에서 `chat` 별칭을 생성하고 공급자와 업스트림 모델 ID를 지정합니다. 팀별 접근이 필요하면 **Manage team access**에서 모델을 부여합니다. 저장된 키가 있는 상태에서 업스트림 URL을 바꾸려면 키를 교체하거나 지워야 합니다.
-3. **Platform catalog → Caller tokens**에서 호출자 토큰을 만들고 `chat`을 허용합니다. 한 번만 표시되는 토큰은 비밀 관리 도구에 저장합니다. 모델 목록이 비어 있으면 호출할 수 있는 모델이 없습니다. 교체할 때는 새 토큰을 발급하고 클라이언트를 전환한 다음 기존 토큰을 취소합니다. **Granted models**에서 모델 접근 권한을 수정하거나 같은 토큰을 일시 정지하고 다시 활성화할 수 있습니다. 재활성화 후 기존 토큰 값을 사용하며, 사용량과 할당량은 같은 호출자 ID로 관리됩니다.
-4. **Quotas**에서 모델을 선택하거나 호출자 토큰 ID를 입력한 후 RPM, 동시 실행 수, TPM, UTC 일일 토큰 한도를 양의 정수로 지정합니다. 빈 값은 한도를 해제합니다. **Usage**에서 모델과 호출자로 조회합니다. 플랫폼 카탈로그에는 전역 `llm.manage`가 필요합니다. 팀 읽기에는 `llm.read`, 변경에는 `llm.manage`, 토큰 관리에는 권한 있는 관리 세션이 필요합니다.
+Agent의 `on_error: fail` 및 `ignore` 바인딩도 같은 트랜잭션에서 최대 256개의 팀/Agent 조합과 일치하는 바인딩 20,000개까지 미리 해석합니다. `on_error: disable`은 실패 후 영구 비활성화가 필요하므로 데이터베이스 경로를 유지합니다.
 
-OpenAI Python SDK를 설치하고 `CLEVER_BASE_URL`에 게이트웨이 기본 주소, `CLEVER_CALLER_TOKEN`에 호출자 토큰을 설정합니다.
+실험적인 Gateway/Tool 스냅샷 섀도 모드는 기본적으로 꺼져 있으며 MCP 요청의 데이터베이스 조회를 줄이지 않습니다. 설정과 제한 사항은 [설명](../../snapshot-shadow.md)을 참조하세요.
 
-```python
-import os
-from openai import OpenAI
+운영 MCP 스냅샷은 섀도 모드와 별개입니다. 전역 비활성화된 플러그인을 다시 활성화한 후에도 스냅샷 요청은 갱신 또는 만료 전까지 비활성 상태를 볼 수 있습니다. 정상 상태의 최대 유효 기간은 기본 5초이며 `CLEVER_SNAPSHOT_MAX_STALENESS_MS`로 조정합니다. 데이터베이스가 새 스냅샷을 제공할 수 없으면 운영 MCP는 마지막으로 성공한 스냅샷을 기본 최대 1시간 사용합니다. 이 시간은 `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS`로 조정할 수 있으며 그동안 권한 취소가 반영되지 않을 수 있습니다. 데이터베이스 프록시와 복제 지연은 별도로 검증해야 합니다.
 
-with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
-            api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
-    print([m.id for m in client.models.list().data])
-    chat = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
-    print(client.chat.completions.create(**chat).choices[0].message.content)
-    with client.chat.completions.create(**chat, stream=True,
-            stream_options={"include_usage": True}) as stream:
-        for chunk in stream:
-            if chunk.choices:
-                print(chunk.choices[0].delta.content or "", end="")
-            elif chunk.usage:
-                print(chunk.usage.total_tokens)
-```
+MCP, LLM, 파일, 작업, 동영상, 거버넌스 및 섀도 스냅샷의 기본 갱신 주기는 5초입니다. `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS`로 변경할 수 있습니다. 스케줄러는 현재 스냅샷이 만료되기 전에 다음 스냅샷을 불러올 시간을 확보합니다.
+
+사용자가 위임한 API Token을 사용하면 프로그램이 사용자가 허용한 범위에서 모델을 호출할 수 있습니다. 예를 들어 팀 스크립트는 팀원이 로그인 상태를 유지하지 않아도 해당 팀원이 발급한 토큰을 사용할 수 있습니다. 팀원이 호출 권한을 잃으면 게이트웨이는 변경 사항을 확인한 시점부터 토큰을 거부합니다.
+
+스냅샷을 사용하면 대상 MCP 요청의 기본값은 `CLEVER_MCP_AUTHORIZATION_MODE=memory`입니다. 각 복제본은 검증된 스냅샷으로 위임된 API Token, 소유자, 팀 멤버십과 역할을 확인합니다. 권한 취소는 각 복제본이 변경 사항을 포함한 스냅샷을 성공적으로 갱신한 후 적용되며 데이터베이스 장애 시 지연될 수 있습니다. 기존의 실시간 검증을 유지하려면 `CLEVER_MCP_AUTHORIZATION_MODE=database`를 설정하세요. `memory`를 명시하면 시작할 때 스냅샷을 지원하고 활성화해야 합니다.
+
+LLM 데이터 플레인에서는 사용자가 위임한 API Token과 이 토큰에 매핑된 OIDC 호출자에게 기본적으로 [스냅샷 권한 확인](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode)을 적용합니다. 관리 API, 직접 A2A 호출, 기존 MCP 경로 및 `database` 모드의 데이터 플레인에서는 요청마다 데이터베이스에서 토큰, 계정 상태, 팀 멤버십 및 역할 권한을 확인합니다. 직접 조회가 필요한데 권한 저장소에 접근할 수 없으면 업스트림으로 보내지 않고 HTTP 503을 반환합니다. 이미 전송한 요청은 취소할 수 없습니다. Bootstrap 주체의 API Token에는 계속 bootstrap 신뢰 앵커 설정이 필요합니다.
+
+로컬 `prompts/get`과 `resources/read`는 로컬 해시가 정규 형식이고 고유하며 인증과 정책이 지원되면 스냅샷을 사용할 수 있습니다. 연합 행이 있으면 모든 연합 해시가 정규 형식이어야 하며, Resource 읽기는 설치된 플러그인이 전역 비활성화되어야 하고 완전히 검증된 대상 해시와 충돌하지 않아야 합니다. 모호하거나 지원되지 않는 요청은 기존 데이터베이스 경로를 사용합니다.
+
+조건을 충족하는 로컬 요청에서 이미 매핑되어 활성화됐고 일치하는 대기 초대가 없는 OIDC 사용자는 인증, 권한, 리소스와 플러그인 정책에 같은 스냅샷을 사용할 수 있습니다. 최초 프로비저닝과 초대 수락은 데이터베이스 경로를 사용합니다. OIDC 서명 키 검색이나 갱신은 ID 공급자에 연결할 수 있습니다.
+
+완전히 검증된 확장 알림은 `Mcp-Method` 헤더가 없거나 확장 헤더를 사용하고, 플러그인이 없거나 전역 비활성화되어 있으며, 인증과 정책이 지원되고 Direct Proxy를 선택하지 않은 경우 인증 스냅샷을 사용할 수 있습니다. 다른 알림은 기존 경로를 유지하며 `notifications/initialized`는 계속 지원하지 않습니다. HTTP 사전/사후 훅이 설치되지 않은 경우 지원되는 알림은 전역 MCP 플러그인이 활성화되어도 검증된 운영 스냅샷을 사용하며 선택한 세대의 MCP 사전 요청 훅을 실행합니다. 전체 플러그인 체인 실행 전후에 세대와 호출자를 확인하며 개별 훅 사이에서는 확인하지 않습니다. 세대 변경 또는 권한 취소가 관찰되면 요청을 거부하고 훅을 다시 실행하지 않습니다.
+
+조건을 충족하는 로컬 Prompt/Resource 읽기는 활성 HTTP, MCP 및 가져오기 훅에 동일한 스냅샷을 사용합니다. 훅 실행 중 세대 변경이 감지되면 훅을 재실행하지 않고 요청을 거부합니다. 플러그인 자체의 외부 접근은 이 보장에 포함되지 않습니다. 검증된 확장 알림에는 별도의 조건이 적용되며 다른 경로에서는 동기 데이터베이스 접근이 남을 수 있습니다.
+
+조건을 충족하는 루트 및 Virtual Server의 카탈로그 Tool `tools/list`, `tools/call`은 검증되고 매핑된 OIDC 사용자를 포함해 호출자와 HTTP 플러그인 정책의 동일한 세대를 사용합니다. Tool 처리 시작 후 세대가 변경되면 해당 요청 ID와 `outcome: unknown`, `retryable: false`가 포함된 MCP 오류를 반환하므로 자동 재전송하지 마세요. 지원하지 않는 정책은 HTTP와 업무 처리 모두 기존 데이터베이스 경로를 사용합니다. OIDC 최초 계정 생성, 초대 처리 및 Task 저장도 기존 데이터베이스 경로를 사용합니다.
+
+운영 MCP 스냅샷을 사용하는 gRPC Tool 목록 조회와 호출은 서비스 등록 정보와 Reflection 결과를 메모리에서 읽습니다. gRPC 관리 API, Tool 미리 보기, 기존 MCP의 gRPC 경로는 요청 시 데이터베이스를 조회합니다. 실행 중인 인스턴스에서 조건을 충족하는 직접 A2A 호출에도 동일한 장애 시 사용 기한이 적용되며, 전송 전에 현재 스냅샷으로 호출자와 Agent를 다시 확인합니다. 스냅샷이 없거나 만료되면 HTTP 503을 반환합니다. 기존 A2A 경로와 프로세스 시작에는 데이터베이스 연결이 필요합니다. [데이터베이스 장애 시 경로별 동작](../../CONFIGURATION.md#database-outage-behavior-by-route)
+
+Gateway 서킷 브레이커 정책은 저장되고 백그라운드에서 갱신됩니다. 상태와 반개방 탐색은 복제본별로 독립적이며 상태 조회와 초기화는 해당 관리 요청을 처리한 복제본에만 적용됩니다. 정책을 설정하지 않으면 요청을 제한하지 않습니다. 정책 변경은 스냅샷 갱신 후 적용되며 스냅샷을 사용할 수 없거나 만료되면 요청을 거부합니다.
+
+선택적인 Tool 서킷 브레이커 플러그인도 이동 시간창과 반개방 탐색을 복제본별로 관리합니다. 복제본을 재시작하면 로컬 상태가 초기화됩니다.
+
+MCP 및 Tool 속도 제한은 설정하지 않으면 비활성화됩니다. 각 복제본은 Bucket4j 토큰 버킷으로 독립적으로 계산하고 재시작 시 초기화하므로 복제본 수가 늘면 전체 허용량도 늘 수 있습니다. Tool 바인딩은 `backend: memory`와 `algorithm: token_bucket`만 지원하며 기존 `fixed_window`와 `sliding_window` 설정은 직접 변경해야 합니다.
+
+MCP의 `requests`는 `window`마다 보충되는 토큰 수이자 버킷 용량입니다. 유휴 상태 후에는 최대 그 수만큼 한꺼번에 허용합니다. 이는 정확한 슬라이딩 윈도나 복제본 간 공유 할당량이 아닙니다.
+
+선택적인 MCP 데이터 평면 감사는 제한된 메모리 큐에서 백그라운드로 저장하며 직접 A2A 감사는 별도로 활성화됩니다. 큐 기본 크기는 10,000건(`CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY`)이며 가득 차면 새 기록을 버립니다. 쓰기 실패 후 기본적으로 최대 3회 재시도하고(`CLEVER_DATA_PLANE_AUDIT_MAX_RETRIES`) 간격은 1초(`CLEVER_DATA_PLANE_AUDIT_RETRY_INTERVAL_MS`, 밀리초 단위)입니다. 재시도에 같은 기록 ID를 사용하며 횟수를 소진하면 버립니다. 종료 시 제한된 시간 동안 큐 비우기를 시도하지만 충돌이나 강제 종료로 기록이 손실될 수 있습니다. `clever_audit_data_plane_dropped_total` 및 `clever_audit_writes_failed_total`을 모니터링하세요. 무손실은 보장되지 않습니다.
+
+직접 A2A 호출 감사는 MCP 감사 설정과 관계없이 활성화되며 같은 큐를 사용합니다.
+
+## LLM 엔드포인트와 정책
 
 | 엔드포인트 또는 필드 | 지원 범위 |
 | --- | --- |
@@ -561,3 +573,10 @@ Codex가 네임스페이스가 있는 도구를 보내면 Chat을 경유하는 R
 24시간 이내에 SDK 응답의 `x-clever-request-id`를 라우팅 설명 화면에 붙여 넣습니다. 호출자는 자신의 요약을 볼 수 있고 해당 범위의 `llm.manage` 권한을 가진 운영자는 선택된 대상과 시도 타임라인을 볼 수 있습니다. [요청 및 시도 진단](../../llm-registry.md#request-and-attempt-diagnostics) 호출자 설명은 노드별로 최근 접근한 최대 8,192개의 메모리 뷰를 사용합니다. 다른 노드나 이전 요청의 첫 조회는 백그라운드 읽기 중 빈 설명을 반환할 수 있으므로 다시 조회하세요. 데이터베이스 장애 중에는 해당 노드에 이미 있는 설명만 조회할 수 있습니다.
 
 **401**은 만료와 폐기 여부, **403**은 팀 권한·모델 허용·활성 상태를 점검합니다. **409**는 버전을 다시 읽고 **429**는 오류 코드와 `Retry-After`를 확인합니다. **502/504**는 공급자 설정과 시간 제한, **503**은 의존 서비스와 DB를 확인합니다. SSE 오류 또는 `[DONE]` 이전 종료는 불완전한 응답입니다. [API 및 임대 규칙](../../llm-registry.md)
+
+## 관련 기술 문서
+
+- [Clever distribution](../../../distribution/README.md)
+- [JVM release gate](../../jvm-ga.md)
+- [JVM/AOT release candidate](../../release-candidate.md)
+- [ContextForge 호환 범위](../../COMPATIBILITY.md)

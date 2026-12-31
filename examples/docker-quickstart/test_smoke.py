@@ -12,6 +12,9 @@ from unittest import mock
 import smoke
 
 
+LISTING = (200, {"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "hello_clever"}]}})
+
+
 class SmokeHttpTest(unittest.TestCase):
     def setUp(self):
         self.calls = []
@@ -65,6 +68,8 @@ class SmokeHttpTest(unittest.TestCase):
     def test_success_retries_only_pre_dispatch_snapshot_rejection(self):
         self.mcp_results.extend([
             (401, {"detail": "Invalid session"}),
+            (401, {"detail": "Unauthorized"}),
+            LISTING,
             (200, {"jsonrpc": "2.0", "id": 1, "result": {
                 "isError": False, "structuredContent": {"message": "Hello from Clever!"},
             }}),
@@ -74,8 +79,14 @@ class SmokeHttpTest(unittest.TestCase):
             smoke.run()
         self.assertEqual(
             [path for path, _, _ in self.calls],
-            ["/health", "/console/", "/mcp", "/auth/login", "/mcp", "/mcp"],
+            ["/health", "/console/", "/mcp", "/auth/login", "/mcp", "/mcp", "/mcp", "/mcp"],
         )
+        for _, headers, body in self.calls[4:-1]:
+            self.assertEqual("tools/list", body["method"])
+            self.assertEqual("tools/list", headers["Mcp-Method"])
+            self.assertNotIn("Mcp-Name", headers)
+            self.assertNotIn("arguments", body["params"])
+        self.assertEqual("tools/call", self.calls[-1][2]["method"])
         self.assertNotIn("Authorization", self.calls[2][1])
         self.assertEqual(self.calls[3][1]["Origin"], smoke.ORIGIN)
         self.assertEqual(self.calls[3][2], {"username": "admin", "password": "fake-password"})
@@ -93,10 +104,26 @@ class SmokeHttpTest(unittest.TestCase):
         self.assertEqual([path for path, _, _ in self.calls], ["/health", "/console/", "/mcp", "/auth/login"])
 
     def test_unexpected_rpc_result_is_not_retried(self):
+        self.mcp_results.append(LISTING)
         self.mcp_results.append((200, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32603}}))
         with self.assertRaisesRegex(smoke.SmokeError, "unexpected result"):
             smoke.run()
-        self.assertEqual(sum(headers.get("Authorization") is not None for _, headers, _ in self.calls), 1)
+        self.assertEqual(sum(headers.get("Authorization") is not None and body["method"] == "tools/call"
+                             for _, headers, body in self.calls), 1)
+
+    def test_failed_discovery_stops_before_authenticated_call(self):
+        for reply in [(401, {"detail": "Bad credentials"}), (403, {}), (503, {}),
+                      (200, {"jsonrpc": "2.0", "id": 2, "result": {"tools": []}})]:
+            with self.subTest(reply=reply), self.assertRaises(smoke.SmokeError):
+                self.mcp_results.append(reply)
+                smoke.run()
+            self.assertEqual("tools/list", self.calls[-1][2]["method"])
+
+    def test_call_401_is_terminal_even_after_successful_discovery(self):
+        self.mcp_results.extend([LISTING, (401, {"detail": "Invalid session"})])
+        with self.assertRaisesRegex(smoke.SmokeError, "got 401"):
+            smoke.run()
+        self.assertEqual(["tools/list", "tools/call"], [entry[2]["method"] for entry in self.calls[4:]])
 
 
 class SmokeDockerTest(unittest.TestCase):

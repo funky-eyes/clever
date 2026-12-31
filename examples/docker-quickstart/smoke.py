@@ -83,27 +83,26 @@ def request(stage, path, *, payload=None, headers=None, timeout=4, read_json=Tru
         connection.close()
 
 
-def call(token, timeout=4):
+def call(token, timeout=4, *, discover=False):
+    method = "tools/list" if discover else "tools/call"
     headers = {
         "Origin": ORIGIN,
         "Accept": "application/json, text/event-stream",
         "Mcp-Protocol-Version": VERSION,
-        "Mcp-Method": "tools/call",
-        "Mcp-Name": TOOL,
+        "Mcp-Method": method,
     }
+    params = {"_meta": {
+        "io.modelcontextprotocol/protocolVersion": VERSION,
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }}
+    if not discover:
+        headers["Mcp-Name"] = TOOL
+        params.update(name=TOOL, arguments={})
     if token is not None:
         headers["Authorization"] = "Bearer " + token
     return request(
-        "MCP tools/call", "/mcp", headers=headers, timeout=timeout,
-        payload={
-            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {
-                "name": TOOL, "arguments": {}, "_meta": {
-                    "io.modelcontextprotocol/protocolVersion": VERSION,
-                    "io.modelcontextprotocol/clientCapabilities": {},
-                },
-            },
-        },
+        "MCP " + method, "/mcp", headers=headers, timeout=timeout,
+        payload={"jsonrpc": "2.0", "id": 2 if discover else 1, "method": method, "params": params},
     )
 
 
@@ -132,17 +131,24 @@ def run():
     if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,8192}", token):
         raise SmokeError("Login returned no valid session token")
 
-    # Snapshot publication can lag session issuance. Retry only the exact
-    # pre-dispatch rejection; never retry a potentially executed tools/call.
+    # Only discovery can be retried while a new session reaches the snapshot.
     deadline = time.monotonic() + 10
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise SmokeError("The new session was not visible within 10 seconds")
-        status, reply = call(token, min(4, remaining))
-        if status != 401 or reply.get("detail") != "Invalid session":
+        status, reply = call(token, min(4, remaining), discover=True)
+        if status != 401 or reply.get("detail") not in ("Invalid session", "Unauthorized"):
             break
         time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+    require_status("Authenticated MCP tools/list", status, 200)
+    result = reply.get("result")
+    if (reply.get("jsonrpc") != "2.0" or type(reply.get("id")) is not int or reply["id"] != 2
+            or "error" in reply or not isinstance(result, dict) or not isinstance(result.get("tools"), list)
+            or not any(isinstance(tool, dict) and tool.get("name") == TOOL for tool in result["tools"])):
+        raise SmokeError("Authenticated MCP tools/list did not return the demo tool")
+
+    status, reply = call(token)
     require_status("Authenticated MCP tools/call", status, 200)
     result = reply.get("result")
     if (reply.get("jsonrpc") != "2.0" or type(reply.get("id")) is not int or reply["id"] != 1

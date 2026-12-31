@@ -12,13 +12,34 @@ AI インフラのルーティング、保護、監視を一か所で。
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
-<img src="docs/images/clever-console-preview.png" alt="Clever console preview" width="920">
+**[モデルルーティング](docs/guide/ja-JP/console.md#models)** · **[MCP とエージェント](docs/guide/ja-JP/console.md#mcp)** · **[モデルの API キーなしで Docker を試す](examples/docker-quickstart/README.ja-JP.md)**
+
+<a href="docs/guide/ja-JP/console.md"><img src="docs/guide/images/start-en.png" alt="モデル、MCP サービス、REST API の導入画面" width="920"></a>
 
 <sub>コンソールプレビュー · 架空のデータを使用。バックエンド検証ではありません</sub>
 
 </div>
 
-**正式版:** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · Native Image は含まれません。`main` は 0.4.0-SNAPSHOT であり、文書には新しい機能が含まれる場合があります。[リリースノート](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md)。
+[画面で見る操作ガイド](docs/guide/ja-JP/console.md) · [0.4.0 への移行](docs/releases/0.4.0.md)
+
+<details>
+<summary>MCP サービス、モデルのフェイルオーバーとチーム予算</summary>
+
+**登録済みの MCP サービスからツールを検出する**
+
+[![登録済みの MCP サービスからツールを検出する](docs/guide/images/gateways-en.png)](docs/guide/ja-JP/console.md#mcp)
+
+**レート制限後に予備のプロバイダーへ切り替えたリクエスト**
+
+[![レート制限後に予備のプロバイダーへ切り替えたリクエスト](docs/guide/images/llm-explain-en.png)](docs/guide/ja-JP/console.md#models)
+
+**チームの推定費用、保留額、残額**
+
+[![チームの推定費用、保留額、残額](docs/guide/images/llm-budget-en.png)](docs/guide/ja-JP/console.md#budget)
+
+</details>
+
+**Clever 0.4.0 JVM · リリースプレビュー** · Linux x86-64 · GraalVM JDK 25 · [リリースノート](docs/releases/0.4.0.md)
 
 ## Clever でできること
 
@@ -33,8 +54,6 @@ AI インフラのルーティング、保護、監視を一か所で。
 <a id="capabilities"></a>
 
 ## 主な機能
-
-以下は開発版の機能であり、すべてが 0.3.42 に含まれるとは限りません。
 
 | 分野 | 対応機能 |
 | --- | --- |
@@ -55,21 +74,28 @@ AI インフラのルーティング、保護、監視を一か所で。
 >
 > JVM 正式版で OpenAPI のサンプルを取り込み、読み取り専用アクセスを確認します。初回はローカルでイメージをビルドします。
 
-互換性のある POSIX ホストと Java 25 を用意します。0.3.42 JVM 正式版のビルドと検証には GraalVM JDK 25.4 系列を使用しました。下のローカル構成例では初回ログイン用の認証情報を OpenSSL で生成します。
+Linux x86-64 と GraalVM JDK 25 を用意します。ローカルの例では OpenSSL で初期認証情報を生成します。
 
 ### 1. JVM パッケージのダウンロード・検証・展開
 
-[0.3.42 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42) から `clever-0.3.42-jvm.tar.gz`、`jvm-checksums.sha256`、`jvm-build-provenance.json` を同じディレクトリにダウンロードします。パッケージには `lib/clever-core.jar` が含まれます。ソースからのビルドは[配布ガイド](distribution/README.md)を参照してください。
+0.4.0 の公開後、[GitHub Releases](https://github.com/funky-eyes/clever/releases) の 0.4.0 から次の 4 ファイルを同じディレクトリに保存します。公開前の検証には、同一の検証済み 0.4.0 候補のファイルを使用します。
+
+- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-core-0.4.0.jar`
+- `jvm-candidate.txt`
+- `jvm-checksums.sha256`
+
+[ソースから開発版をビルド](distribution/README.md#build-an-installation-archive-with-maven)
 
 ```bash
 sha256sum -c jvm-checksums.sha256
 ```
 
-macOS では `shasum -a 256 -c jvm-checksums.sha256` を使います。両方の検証に成功したら展開します。
+3 件のチェックサムが一致し、`jvm-candidate.txt` のバージョン、コミット、ソースツリーが正しいことを確認してから展開します。
 
 ```sh
-tar -xzf clever-0.3.42-jvm.tar.gz
-cd clever-0.3.42-jvm
+tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
+cd clever-0.4.0-jvm-linux-amd64
 ```
 
 <a id="2-ローカルインスタンスの起動"></a>
@@ -105,7 +131,7 @@ EOF
 
 ### 3. Clever の起動とヘルスチェック
 
-`conf/clever.properties` を保存したら、展開したインストーラーのディレクトリ（`clever-0.3.42-jvm/`）で次のコマンドを実行します。
+`conf/clever.properties` を保存したら、展開したインストーラーのディレクトリ（`clever-0.4.0-jvm-linux-amd64/`）で次のコマンドを実行します。
 
 ```sh
 ./bin/clever run

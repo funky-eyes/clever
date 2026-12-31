@@ -6,7 +6,7 @@ fictional inventory data; the request passes through the real Clever JVM gateway
 
 ## Run it
 
-1. Start the published **0.3.42 JVM** distribution with a fresh local H2 database
+1. Start the **0.4.0 JVM** distribution with a fresh local H2 database
    using the [Quick Start](../../README.md#quick-start). Before starting, add this
    to the private `conf/clever.properties`; restart if Clever is already running:
 

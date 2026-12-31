@@ -6,7 +6,7 @@
 
 ## 用同一份凭据试两条路径
 
-先按 [Docker 演示说明](README.zh-CN.md) 启动 Clever。示例使用 0.3.42 正式 JVM 包、本地模拟库存服务和临时工作负载凭据，无需模型账号。在启动后一小时内，可以在另一个终端重复执行检查。
+先按 [Docker 演示说明](README.zh-CN.md) 启动 Clever。示例使用 脚本锁定的 JVM 包、本地模拟库存服务和临时工作负载凭据，无需模型账号。在启动后一小时内，可以在另一个终端重复执行检查。
 
 ```sh
 docker exec clever-local-demo python3 /opt/clever-demo/inventory.py
@@ -30,7 +30,7 @@ docker exec clever-local-demo python3 /opt/clever-demo/inventory.py
 
 ## 从宿主机使用 MCP Inspector
 
-沿用[快速体验](README.zh-CN.md)中可信的本机 Docker 上下文，准备 [Inspector 2.19.0](https://github.com/modelcontextprotocol/inspector/releases/tag/2.19.0) 支持的 Node.js。下方命令在子 Shell 中把含有临时令牌的配置复制到私有文件，退出时删除。请勿打印、分享或提交这个文件。Clever 0.3.42 下游只支持 MCP `2026-07-28`，因此需要选择 `modern`。
+沿用[快速体验](README.zh-CN.md)中可信的本机 Docker 上下文，准备 [Inspector 2.19.0](https://github.com/modelcontextprotocol/inspector/releases/tag/2.19.0) 支持的 Node.js。下方命令在子 Shell 中把含有临时令牌的配置复制到私有文件，退出时删除。请勿打印、分享或提交这个文件。Clever 0.4.0 下游只支持 MCP `2026-07-28`，因此需要选择 `modern`。
 
 ```sh
 (

@@ -1,88 +1,58 @@
 # Clever deployment and usage guide
 
-For registered LLM HTTP routes and Realtime/FunASR WebSocket setup, a verified JDBC plugin runtime policy is loaded in the same background transaction as caller authorization and routing. Enabled HTTP hooks run from that generation; disabled hooks are skipped. A changed or unavailable generation rejects the request without repeating a hook or upstream call. Custom runtime stores retain their existing behavior; enabled LLM caches may still access the database on requests. Mounted passthrough candidates use this policy too, so an unknown path can return 503 when the snapshot is unavailable. If policy changes after an LLM HTTP handler begins, the gateway returns an outcome-unknown HTTP 409 with `retryable:false` and `x-should-retry:false`; it does not replay the operation. Streaming responses not yet sent are aborted. Clients must handle this uncertain result without automatic retries. A FunASR handshake returns HTTP 503 if the policy generation changes before the upgrade.
+[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
 
-The experimental Gateway/Tool snapshot shadow mode is disabled by default and does not reduce MCP request database queries. See [snapshot shadow mode](../../snapshot-shadow.md) for configuration and limitations.
+Clever is a self-hosted AI gateway for model requests, MCP services and agents. The 0.4.0 release targets the Java 25 JVM. Native Image has a separate release process.
 
-Production MCP snapshots are separate from shadow mode. After globally disabled plugins are re-enabled, snapshot-backed requests can still observe the disabled state until refresh or expiry. The normal maximum age is five seconds, configurable with `CLEVER_SNAPSHOT_MAX_STALENESS_MS`. While the database cannot provide a fresh snapshot, production MCP can serve the last successful one for up to one hour by default, configurable with `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS`. Revocations can remain unseen during that window. Verify database-proxy and replication lag separately.
+## Choose your first request
 
-The default refresh interval for MCP, LLM, file, job, video, governance and shadow snapshots is 5 seconds. Set `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` to override it. The scheduler allows time to load the next generation before the current snapshot expires.
+1. [Route a model request and trace the provider that replied](console.md#models)
+2. [Register an MCP service and verify the tools a client can see](console.md#mcp)
+3. [Preview an OpenAPI operation and call a read-only tool](console.md#openapi)
 
-Local `prompts/get` and `resources/read` can use a snapshot with canonical, unique local hashes and supported authentication and policy. If federated rows exist, all federated hashes must be canonical; Resource reads require installed plugins to be globally disabled, and the fully validated target must have no matching federated hash. Ambiguous or unsupported requests use the existing database-backed route.
+[Illustrated console guide](console.md) · [Upgrade to 0.4.0](../../releases/0.4.0.md)
 
-
-For these eligible local requests, an already mapped and enabled OIDC user without a matching pending invitation can use the same snapshot for authentication, authorization, resources and plugin policy. First-time provisioning and invitation redemption use the database route. OIDC signing-key discovery or refresh can still contact the identity provider.
-
-Fully validated extension notifications without an `Mcp-Method` header or with an extension header can use the authentication snapshot when plugins are absent or globally disabled, authentication and policy are supported, and Direct Proxy is not selected. Other notifications retain their existing routes; `notifications/initialized` remains unsupported. When HTTP pre/post hooks are not installed, supported notifications can also use the verified production snapshot with global MCP plugins enabled; their MCP pre-request hooks still execute against the selected generation. The generation and caller are checked before and after the entire plugin chain, not between individual hooks. An observed change or revocation fails closed without replaying hooks.
-
-A human-delegated API Token lets a program call a model within the permissions a user granted it. For example, a team script can use a member’s token without that member staying signed in. If the member loses permission to invoke the model, the gateway rejects the token once it observes the change.
-
-With snapshots enabled, eligible MCP requests default to `CLEVER_MCP_AUTHORIZATION_MODE=memory`. Each replica checks delegated API tokens, owners, team membership and roles in its verified snapshot. Revocations take effect when that replica successfully refreshes the affected snapshot and can be delayed during a database outage. Set `CLEVER_MCP_AUTHORIZATION_MODE=database` for the previous live checks. Explicit `memory` requires supported snapshots at startup.
-
-The LLM data plane uses [snapshot authorization by default](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode) for human-delegated API Tokens and OIDC callers mapped to them. For management, direct A2A, legacy MCP routes and data planes in `database` mode, the gateway checks the token, account, team membership and roles against the database on every use. If a required live check cannot reach the database, the gateway returns HTTP 503 before dispatch. It cannot recall requests already sent. Bootstrap-subject API Tokens still require a configured bootstrap trust anchor.
-
-Eligible local Prompt/Resource reads use the same snapshot for enabled HTTP, MCP and fetch hooks. If the generation changes during hooks, the request is rejected without replaying them; external access performed by plugins is outside this guarantee. Validated extension notifications have separate snapshot eligibility; other routes may still access the database synchronously.
-
-Eligible root and Virtual Server catalog `tools/list` and `tools/call` use the same caller and HTTP-plugin policy generation, including for verified, already mapped OIDC users. If Tool handling has started and the generation changes, the correlated MCP error reports `outcome: unknown` and `retryable: false`; do not automatically repeat the call. Unsupported policies keep the complete database-backed path. First-time OIDC provisioning, invitation transitions and Task persistence retain their existing database paths.
-
-Snapshot-backed gRPC Tool listings and calls read registrations and Reflection results from memory. The gRPC management API, Tool Preview, and legacy MCP gRPC path still read the database on request. Eligible direct A2A calls on a running instance use the same outage window and recheck the caller and Agent against the current snapshot before dispatch. A missing or expired snapshot returns HTTP 503. Legacy A2A calls and process startup require a database connection. [Database outage behavior by route](../../CONFIGURATION.md#database-outage-behavior-by-route)
-
-When Tool or A2A plugin bindings exist, supported MCP list requests, server discovery, and cancellation notifications can still use snapshots and execute global MCP hooks; `tools/call` may still fall back to the database-backed path.
-
-For catalog Tools, the background snapshot resolves team bindings using the database's own rules in the same consistent transaction, up to 256 team/Tool pairs and 20,000 matched bindings. Calls can use it when those bounds hold and no unsupported Agent bindings exist. Direct Proxy calls with Tool bindings, exceeded bounds, and other unsupported cases retain the database-backed path; targets absent from a selected snapshot are rejected.
-
-Agent bindings with `on_error: fail` or `ignore` can also be pre-resolved in that transaction, up to 256 team/Agent pairs and 20,000 matched bindings. `on_error: disable` retains the database-backed path because disabling after failure is durable.
-
-Gateway circuit policies are persisted and refreshed in the background. Circuit state and half-open probes are independent on each replica; status and reset operations affect only the replica serving that management request. There is no circuit limit unless a policy is configured. Policy changes can take effect after snapshot refresh, and an unavailable or expired policy snapshot rejects requests.
-
-The optional Tool circuit-breaker plugin also maintains its rolling window and half-open probe separately on each replica. Its state is reset when that replica restarts.
-
-MCP and Tool rate limits are disabled unless configured. Each replica uses independent Bucket4j token buckets, which reset on restart; aggregate capacity can increase with the number of replicas. Tool bindings support only `backend: memory` and `algorithm: token_bucket`; existing `fixed_window` and `sliding_window` settings must be changed explicitly and are not converted automatically.
-
-For MCP, `requests` is both the number of tokens refilled per `window` and the bucket capacity; after an idle period up to that many requests can be admitted in a burst. This is neither an exact sliding window nor a quota shared among replicas.
-
-Optional MCP data-plane audit uses a bounded in-memory queue and background persistence; Direct A2A audit remains enabled independently. The default queue capacity is 10,000 (`CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY`); full queues discard new records. Failed writes are retried up to 3 times after the initial attempt (`CLEVER_DATA_PLANE_AUDIT_MAX_RETRIES`), with a 1-second delay (`CLEVER_DATA_PLANE_AUDIT_RETRY_INTERVAL_MS`, milliseconds); exhausted records are discarded. The same ID is reused for retries. Shutdown attempts a bounded drain; crashes and forced termination can lose records. Monitor `clever_audit_data_plane_dropped_total` and `clever_audit_writes_failed_total`; this is not lossless audit.
-
-Direct A2A invocation audit remains enabled independently of the MCP audit switch and uses the same queue.
+> **For 0.4.0, the default `memory` accounting mode requires a single active LLM gateway. Set `CLEVER_LLM_ACCOUNTING_MODE=database` for multiple active gateways sharing budgets. Remove any old `local` value before starting.**
 
 ## Configuration files
 
 Copy `conf/clever.properties.example` to `conf/clever.properties` and set values such as `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password`. For a direct JAR run, use `clever.properties` in the working directory. `CLEVER_CONFIG_FILE` selects a different file. Environment variables such as `CLEVER_JWT_SECRET` override the corresponding properties; built-in defaults apply last. Protect files containing secrets. The existing `conf/clever.env` remains supported.
 
-
 The bootstrap password is used only when the administrator is first created. Editing it later does not reset an existing database account. With a valid interactive session, change the password through `POST /users/me/change-password`; existing sessions are revoked. Restart after changing startup configuration.
-[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
-
-Clever is a Java/GraalVM MCP gateway with a JDBC-backed control plane. This guide covers the installable JVM and AOT (Native Image) distributions. Both use the same directory layout and launcher.
 
 ## Choose a distribution
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.42-jvm.tar.gz` | Requires a compatible Java 25 runtime (GraalVM JDK 25 is the tested build line); no JDK is bundled. |
+| JVM | `clever-0.4.0-jvm-linux-amd64.tar.gz` | Requires a compatible Java 25 runtime (GraalVM JDK 25 is the tested build line); no JDK is bundled. |
 | AOT | `clever-<version>-aot-linux-amd64.tar.gz` | Runs as a Linux amd64 native executable without Java. It still requires compatible system libraries and must pass a separate Native Image release gate. |
 
 Source builds from `main` produce `clever-<version>-jvm-linux-amd64-worktree.tar.gz`. Frozen Linux amd64 JVM candidates built with the `main` packager use `clever-<version>-jvm-linux-amd64.tar.gz`. [Source packaging](../../../distribution/README.md#build-an-installation-archive-with-maven)
 
 The JVM package includes PostgreSQL and development H2; MySQL requires an independently obtained Connector/J in `libs/`. Native supports PostgreSQL only: Connector/J is excluded because its separate redistribution terms are not established for the native executable, and H2 is excluded by the PostgreSQL-only distribution scope. This is a distribution choice, not a GraalVM limitation. Both installed launchers share PostgreSQL and core-only security defaults, properties and environment precedence; configure PostgreSQL explicitly when running the bare Native executable.
 
-> The 0.3.42 GitHub Release contains the JVM installer, which bundles `lib/clever-core.jar`. The installer includes the project `LICENSE` and `NOTICE`. Native Image follows its own release gate. [0.3.42](https://github.com/funky-eyes/clever/releases/tag/0.3.42)
+> The 0.4.0 JVM installer includes `lib/clever-core.jar`, `LICENSE` and `NOTICE`. Native Image follows a separate release process.
 
 <a id="extract-and-start"></a>
 
 ## Download and extract
 
-Download `clever-0.3.42-jvm.tar.gz`, `jvm-checksums.sha256` and `jvm-build-provenance.json` from the release page into one directory. Verify the download before extracting.
+Once 0.4.0 is published on [GitHub Releases](https://github.com/funky-eyes/clever/releases), download these four files from the same release into one directory. For a preview, use all four files from one verified 0.4.0 candidate.
+
+- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-core-0.4.0.jar`
+- `jvm-candidate.txt`
+- `jvm-checksums.sha256`
 
 ```bash
 sha256sum -c jvm-checksums.sha256
 ```
 
-On macOS, use `shasum -a 256 -c jvm-checksums.sha256`. After both digests verify, unpack the installer.
+Check that all three digests pass and that `jvm-candidate.txt` identifies the expected version, commit and tree before extracting.
 
 ```sh
-tar -xzf clever-0.3.42-jvm.tar.gz
-cd clever-0.3.42-jvm
+tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
+cd clever-0.4.0-jvm-linux-amd64
 ```
 
 ## Configure securely
@@ -167,6 +137,37 @@ Open `/console/` on the configured HTTP(S) listener. The UI supports **Simplifie
 https://your-clever-host.example/console/
 ```
 
+<a id="llm-start"></a>
+
+## LLM gateway quick start
+
+Before migrating from AISIX OSS, compare the [LLM contracts](../../llm-aisix-matrix/README.md) and the [later changes](../../llm-aisix-matrix/evidence.md) for your providers. Each gateway replica enforces its own RPM and concurrency limits. Database accounting can share TPM and daily token reservations.
+
+1. Start one gateway for this example. Sign in to `/console/` as a platform administrator and open **LLM gateway → Platform catalog**.
+2. Add an upstream provider URL and credential in **Providers**. Create a `chat` alias in **Model aliases**, select its provider, and enter the upstream model ID. For team-scoped access, use **Manage team access** on the alias to grant it to a team. Changing a provider URL with a stored key requires replacing or clearing the key.
+3. In **Platform catalog → Caller tokens**, create a named token and grant `chat`. Save the token value in a secret manager when it appears. An empty model list grants no models. To rotate, issue a replacement token, switch clients, and revoke the old token. Under **Granted models**, edit the selected models or suspend and reactivate the same token. The existing bearer, usage history and quotas stay associated with its caller ID.
+4. Under **Quotas**, select a model or enter the caller token ID. Save any positive RPM, concurrency, TPM and UTC daily token limits. Blank fields clear limits. **Usage** accepts model and caller filters. Platform catalog access requires global `llm.manage`. Team reads require team `llm.read`, and team changes require `llm.manage`. Token administration requires an authorized management session.
+
+Install the OpenAI Python SDK. Set `CLEVER_BASE_URL` to the gateway origin and `CLEVER_CALLER_TOKEN` to the caller token.
+
+```python
+import os
+from openai import OpenAI
+
+with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
+            api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
+    print([m.id for m in client.models.list().data])
+    chat = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
+    print(client.chat.completions.create(**chat).choices[0].message.content)
+    with client.chat.completions.create(**chat, stream=True,
+            stream_options={"include_usage": True}) as stream:
+        for chunk in stream:
+            if chunk.choices:
+                print(chunk.choices[0].delta.content or "", end="")
+            elif chunk.usage:
+                print(chunk.usage.total_tokens)
+```
+
 ## Register an MCP backend
 
 After authentication, register a reachable MCP backend in the console, or use the management API. A newly registered backend may require separate upstream OAuth authorization; discovery and access are subject to RBAC, visibility, OAuth, and outbound network restrictions.
@@ -243,7 +244,6 @@ Open **My Sessions** in the console to list the current user's active sessions u
 
 **Search teams:** `GET /teams?search_query=engineering` filters only teams already visible to the caller, matching name or description case-insensitively (up to 500 characters). Missing or blank search returns the original unfiltered list; duplicate parameters, control characters, or overlong values return HTTP 400. Search never grants access to hidden teams. This API does not yet include the upstream team `slug`, cursor, `skip` or `limit` contracts, so it is a **partial** ContextForge team-search alignment.
 
-
 The user list can add the ordinary global `platform_viewer` role from a local interactive session. This is an additive grant, not a role replacement; the current API does not list or revoke global roles. Server-side authorization remains authoritative.
 
 ## Audit trail
@@ -294,41 +294,53 @@ Only MCP `2026-07-28` is supported on the downstream data plane. Legacy MCP hand
 - HTTP/3 fails: configure certificates, validate hostname/trust, and ensure the UDP listener is reachable.
 - `start` refuses a lock or symlinked runtime folder: inspect the existing operation and use real operator-owned directories; never blindly remove active locks.
 
-## Related technical references
+## Advanced configuration for snapshots, plugins and rate limits
 
-- [Clever distribution](../../../distribution/README.md)
-- [JVM release gate](../../jvm-ga.md)
-- [JVM/AOT release candidate](../../release-candidate.md)
-- [ContextForge compatibility scope](../../COMPATIBILITY.md)
+For registered LLM HTTP routes and Realtime/FunASR WebSocket setup, a verified JDBC plugin runtime policy is loaded in the same background transaction as caller authorization and routing. Enabled HTTP hooks run from that generation; disabled hooks are skipped. A changed or unavailable generation rejects the request without repeating a hook or upstream call. Custom runtime stores retain their existing behavior; enabled LLM caches may still access the database on requests. Mounted passthrough candidates use this policy too, so an unknown path can return 503 when the snapshot is unavailable. If policy changes after an LLM HTTP handler begins, the gateway returns an outcome-unknown HTTP 409 with `retryable:false` and `x-should-retry:false`; it does not replay the operation. Streaming responses not yet sent are aborted. Clients must handle this uncertain result without automatic retries. A FunASR handshake returns HTTP 503 if the policy generation changes before the upgrade.
 
-## LLM gateway quick start
+The experimental Gateway/Tool snapshot shadow mode is disabled by default and does not reduce MCP request database queries. See [snapshot shadow mode](../../snapshot-shadow.md) for configuration and limitations.
 
-Before migrating from AISIX OSS, compare the [LLM contracts](../../llm-aisix-matrix/README.md) and the [later changes](../../llm-aisix-matrix/evidence.md) for your providers. Each gateway replica enforces its own RPM and concurrency limits. Database accounting can share TPM and daily token reservations.
+Production MCP snapshots are separate from shadow mode. After globally disabled plugins are re-enabled, snapshot-backed requests can still observe the disabled state until refresh or expiry. The normal maximum age is five seconds, configurable with `CLEVER_SNAPSHOT_MAX_STALENESS_MS`. While the database cannot provide a fresh snapshot, production MCP can serve the last successful one for up to one hour by default, configurable with `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS`. Revocations can remain unseen during that window. Verify database-proxy and replication lag separately.
 
-1. Use the same primary database, JWT signing secret, and encryption key on both replicas. Sign in to `/console/` as a platform administrator and open **LLM gateway → Platform catalog**.
-2. Add an upstream provider URL and credential in **Providers**. Create a `chat` alias in **Model aliases**, select its provider, and enter the upstream model ID. For team-scoped access, use **Manage team access** on the alias to grant it to a team. Changing a provider URL with a stored key requires replacing or clearing the key.
-3. In **Platform catalog → Caller tokens**, create a named token and grant `chat`. Save the token value in a secret manager when it appears. An empty model list grants no models. To rotate, issue a replacement token, switch clients, and revoke the old token. Under **Granted models**, edit the selected models or suspend and reactivate the same token. The existing bearer, usage history and quotas stay associated with its caller ID.
-4. Under **Quotas**, select a model or enter the caller token ID. Save any positive RPM, concurrency, TPM and UTC daily token limits. Blank fields clear limits. **Usage** accepts model and caller filters. Platform catalog access requires global `llm.manage`. Team reads require team `llm.read`, and team changes require `llm.manage`. Token administration requires an authorized management session.
+The default refresh interval for MCP, LLM, file, job, video, governance and shadow snapshots is 5 seconds. Set `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` to override it. The scheduler allows time to load the next generation before the current snapshot expires.
 
-Install the OpenAI Python SDK. Set `CLEVER_BASE_URL` to the gateway origin and `CLEVER_CALLER_TOKEN` to the caller token.
+Local `prompts/get` and `resources/read` can use a snapshot with canonical, unique local hashes and supported authentication and policy. If federated rows exist, all federated hashes must be canonical; Resource reads require installed plugins to be globally disabled, and the fully validated target must have no matching federated hash. Ambiguous or unsupported requests use the existing database-backed route.
 
-```python
-import os
-from openai import OpenAI
+For these eligible local requests, an already mapped and enabled OIDC user without a matching pending invitation can use the same snapshot for authentication, authorization, resources and plugin policy. First-time provisioning and invitation redemption use the database route. OIDC signing-key discovery or refresh can still contact the identity provider.
 
-with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
-            api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
-    print([m.id for m in client.models.list().data])
-    chat = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
-    print(client.chat.completions.create(**chat).choices[0].message.content)
-    with client.chat.completions.create(**chat, stream=True,
-            stream_options={"include_usage": True}) as stream:
-        for chunk in stream:
-            if chunk.choices:
-                print(chunk.choices[0].delta.content or "", end="")
-            elif chunk.usage:
-                print(chunk.usage.total_tokens)
-```
+Fully validated extension notifications without an `Mcp-Method` header or with an extension header can use the authentication snapshot when plugins are absent or globally disabled, authentication and policy are supported, and Direct Proxy is not selected. Other notifications retain their existing routes; `notifications/initialized` remains unsupported. When HTTP pre/post hooks are not installed, supported notifications can also use the verified production snapshot with global MCP plugins enabled; their MCP pre-request hooks still execute against the selected generation. The generation and caller are checked before and after the entire plugin chain, not between individual hooks. An observed change or revocation fails closed without replaying hooks.
+
+A human-delegated API Token lets a program call a model within the permissions a user granted it. For example, a team script can use a member’s token without that member staying signed in. If the member loses permission to invoke the model, the gateway rejects the token once it observes the change.
+
+With snapshots enabled, eligible MCP requests default to `CLEVER_MCP_AUTHORIZATION_MODE=memory`. Each replica checks delegated API tokens, owners, team membership and roles in its verified snapshot. Revocations take effect when that replica successfully refreshes the affected snapshot and can be delayed during a database outage. Set `CLEVER_MCP_AUTHORIZATION_MODE=database` for the previous live checks. Explicit `memory` requires supported snapshots at startup.
+
+The LLM data plane uses [snapshot authorization by default](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode) for human-delegated API Tokens and OIDC callers mapped to them. For management, direct A2A, legacy MCP routes and data planes in `database` mode, the gateway checks the token, account, team membership and roles against the database on every use. If a required live check cannot reach the database, the gateway returns HTTP 503 before dispatch. It cannot recall requests already sent. Bootstrap-subject API Tokens still require a configured bootstrap trust anchor.
+
+Eligible local Prompt/Resource reads use the same snapshot for enabled HTTP, MCP and fetch hooks. If the generation changes during hooks, the request is rejected without replaying them; external access performed by plugins is outside this guarantee. Validated extension notifications have separate snapshot eligibility; other routes may still access the database synchronously.
+
+Eligible root and Virtual Server catalog `tools/list` and `tools/call` use the same caller and HTTP-plugin policy generation, including for verified, already mapped OIDC users. If Tool handling has started and the generation changes, the correlated MCP error reports `outcome: unknown` and `retryable: false`; do not automatically repeat the call. Unsupported policies keep the complete database-backed path. First-time OIDC provisioning, invitation transitions and Task persistence retain their existing database paths.
+
+Snapshot-backed gRPC Tool listings and calls read registrations and Reflection results from memory. The gRPC management API, Tool Preview, and legacy MCP gRPC path still read the database on request. Eligible direct A2A calls on a running instance use the same outage window and recheck the caller and Agent against the current snapshot before dispatch. A missing or expired snapshot returns HTTP 503. Legacy A2A calls and process startup require a database connection. [Database outage behavior by route](../../CONFIGURATION.md#database-outage-behavior-by-route)
+
+When Tool or A2A plugin bindings exist, supported MCP list requests, server discovery, and cancellation notifications can still use snapshots and execute global MCP hooks; `tools/call` may still fall back to the database-backed path.
+
+For catalog Tools, the background snapshot resolves team bindings using the database's own rules in the same consistent transaction, up to 256 team/Tool pairs and 20,000 matched bindings. Calls can use it when those bounds hold and no unsupported Agent bindings exist. Direct Proxy calls with Tool bindings, exceeded bounds, and other unsupported cases retain the database-backed path; targets absent from a selected snapshot are rejected.
+
+Agent bindings with `on_error: fail` or `ignore` can also be pre-resolved in that transaction, up to 256 team/Agent pairs and 20,000 matched bindings. `on_error: disable` retains the database-backed path because disabling after failure is durable.
+
+Gateway circuit policies are persisted and refreshed in the background. Circuit state and half-open probes are independent on each replica; status and reset operations affect only the replica serving that management request. There is no circuit limit unless a policy is configured. Policy changes can take effect after snapshot refresh, and an unavailable or expired policy snapshot rejects requests.
+
+The optional Tool circuit-breaker plugin also maintains its rolling window and half-open probe separately on each replica. Its state is reset when that replica restarts.
+
+MCP and Tool rate limits are disabled unless configured. Each replica uses independent Bucket4j token buckets, which reset on restart; aggregate capacity can increase with the number of replicas. Tool bindings support only `backend: memory` and `algorithm: token_bucket`; existing `fixed_window` and `sliding_window` settings must be changed explicitly and are not converted automatically.
+
+For MCP, `requests` is both the number of tokens refilled per `window` and the bucket capacity; after an idle period up to that many requests can be admitted in a burst. This is neither an exact sliding window nor a quota shared among replicas.
+
+Optional MCP data-plane audit uses a bounded in-memory queue and background persistence; Direct A2A audit remains enabled independently. The default queue capacity is 10,000 (`CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY`); full queues discard new records. Failed writes are retried up to 3 times after the initial attempt (`CLEVER_DATA_PLANE_AUDIT_MAX_RETRIES`), with a 1-second delay (`CLEVER_DATA_PLANE_AUDIT_RETRY_INTERVAL_MS`, milliseconds); exhausted records are discarded. The same ID is reused for retries. Shutdown attempts a bounded drain; crashes and forced termination can lose records. Monitor `clever_audit_data_plane_dropped_total` and `clever_audit_writes_failed_total`; this is not lossless audit.
+
+Direct A2A invocation audit remains enabled independently of the MCP audit switch and uses the same queue.
+
+## LLM endpoints and policies
 
 | Endpoint or field | Supported values |
 | --- | --- |
@@ -561,3 +573,10 @@ If Codex sends namespaced tools, select **Responses through Chat** (`responses_b
 Open **Explain routing** and paste the SDK response’s `x-clever-request-id` within 24 hours. A caller can view their own summary. In the authorized scope, operators with `llm.manage` can inspect the selected target and attempt timeline. [Request and attempt diagnostics](../../llm-registry.md#request-and-attempt-diagnostics) Caller explanations use a bounded view of the 8,192 most recently accessed entries per node. A first lookup for an older or another node’s request can return a null explanation while a background read runs; retry to retrieve it. During a database outage, only explanations already present on that node are available.
 
 **401**, check caller expiry or revocation. For **403**, check the team, session permissions, model grant and enabled registrations. For **409**, reload the current version. For **429**, inspect the error code and honor `Retry-After` when present. For **502/504**, check provider setup and deadlines. For **503**, check the backing service or database. After SSE begins, an error or a stream ending before `[DONE]` means the response is incomplete. [API and lease details](../../llm-registry.md)
+
+## Related technical references
+
+- [Clever distribution](../../../distribution/README.md)
+- [JVM release gate](../../jvm-ga.md)
+- [JVM/AOT release candidate](../../release-candidate.md)
+- [ContextForge compatibility scope](../../COMPATIBILITY.md)

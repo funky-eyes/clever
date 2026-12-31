@@ -9,7 +9,7 @@ can it place an order anyway?
 ## Try the two operations
 
 [Start the disposable Docker demo](README.md#start). The launcher uses the
-0.3.42 JVM release, a local inventory service and a short-lived workload
+pinned JVM package, a local inventory service and a short-lived workload
 credential. No model account is involved. In another terminal, run the check
 again at any time during the first hour.
 
