@@ -19,3 +19,20 @@
 @media (max-width: 760px) { .audit-filters { grid-template-columns: 1fr 1fr; } .audit-filters .ant-input-search { grid-column: 1 / -1; } .console-header { padding: 0 18px; } }
 @media (max-width: 600px) { .identity-toolbar { justify-content: flex-start; flex-wrap: wrap; } .login-card .ant-card-body { padding: 26px; } .language-selector { width: 118px; } }
 @media (max-width: 460px) { .audit-filters { grid-template-columns: 1fr; } .audit-filters .ant-input-search { grid-column: auto; } }
+
+.start-grid { display: grid; gap: 20px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); margin: 22px 0; }
+.start-card { --accent: #155ac6; --tint: #eaf2ff; border-top: 3px solid var(--accent); }
+.start-gateways { --accent: #007a70; --tint: #e2f6f3; }
+.start-catalog { --accent: #7042bf; --tint: #f3edff; }
+.start-card .ant-card-body { height: 100%; display: flex; flex-direction: column; align-items: flex-start; }
+.start-card h3.ant-typography { margin: 0; color: #182c50; font-size: 20px; }
+.start-card ol { flex: 1; margin: 22px 0 28px; padding: 0; counter-reset: step; }
+.start-card li { display: flex; gap: 12px; line-height: 1.6; color: #40516c; }
+.start-card li + li { margin-top: 18px; }
+.start-card li::before { counter-increment: step; content: counter(step); flex: 0 0 24px; height: 24px; border-radius: 50%; text-align: center; line-height: 24px; background: var(--tint); color: var(--accent); font-weight: 600; }
+.start-card .ant-btn-primary { background: var(--accent); white-space: normal; max-width: 100%; height: auto; min-height: 36px; }
+.start-error { margin-bottom: 16px; }
+@media (max-width: 560px) {
+  .console-header { height: auto; min-height: 64px; flex-wrap: wrap; padding-block: 8px; line-height: 1.6; gap: 8px; }
+  .header-actions { flex-wrap: wrap; }
+}

@@ -32,9 +32,21 @@ LINUX_AMD64_TRANSPORTS = {
     "META-INF/native/libnetty_transport_native_io_uring42_x86_64.so",
 }
 LANGUAGES = ("en-US", "zh-CN", "ja-JP", "ko-KR", "zh-TW")
+# Only reviewed walkthrough assets belong in the offline installer.
+CONSOLE_VIEWS = (
+    "start", "llm", "llm-models", "llm-routing", "llm-client", "llm-callers",
+    "llm-quotas", "llm-budget", "llm-usage", "llm-explain", "openapi-preview",
+    "gateways", "gateway-register", "discovery", "servers", "server-create",
+    "overview", "a2a", "grpc", "catalog", "catalog-resources", "catalog-prompts",
+    "registry", "tokens", "workloads", "roots", "plugins", "import-export",
+    "password", "audit", "identity", "identity-users", "sessions",
+)
 GUIDE_FILES = (
     "docs/guide/README.md",
     *(f"docs/guide/{language}/README.md" for language in LANGUAGES),
+    *(f"docs/guide/{language}/console.md" for language in LANGUAGES),
+    *(f"docs/guide/images/{view}{suffix}.png" for view in CONSOLE_VIEWS for suffix in ("", "-en")),
+    "docs/releases/0.4.0.md",
     "docs/jvm-ga.md",
     "docs/release-candidate.md",
     "docs/COMPATIBILITY.md",
@@ -43,7 +55,7 @@ GUIDE_FILES = (
 DIRECTORIES = (
     "bin", "conf", "lib", "libs", "meta", "data", "logs", "run",
     "docs", "docs/guide", *(f"docs/guide/{language}" for language in LANGUAGES),
-    "distribution", "LICENSES", "LICENSES/third-party",
+    "docs/guide/images", "docs/releases", "distribution", "LICENSES", "LICENSES/third-party",
 )
 
 
@@ -142,7 +154,7 @@ def expected_files(runtime: str, version: str, platform: str, sha: str, tree: st
     # These members are verified byte-for-byte just like the runtime payload.
     for name in GUIDE_FILES:
         document = ROOT / name
-        if document.is_symlink() or not document.is_file():
+        if not document.is_file() or document.resolve() != document:
             raise DistributionError(f"missing or unsafe multilingual guide: {name}")
         files[name] = document.read_bytes()
     # NEVER borrow Seata's NOTICE or license. Include only Clever-owned sources.

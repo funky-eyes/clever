@@ -12,13 +12,36 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
-<img src="docs/images/clever-console-preview.png" alt="Clever console preview" width="920">
+**[模型路由](docs/guide/zh-CN/console.md#models)** · **[MCP 与智能体](docs/guide/zh-CN/console.md#mcp)** · **[用 Docker 体验，无需模型密钥](examples/docker-quickstart/README.zh-CN.md)**
+
+<a href="docs/guide/zh-CN/console.md"><img src="docs/guide/images/start.png" alt="从模型、MCP 服务或 REST API 开始" width="920"></a>
 
 <sub>控制台预览 · 虚构数据，不代表后端验证</sub>
 
 </div>
 
-**正式版：** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · 不含 Native Image。`main` 是 0.4.0-SNAPSHOT，文档可能描述较新的能力。[发布说明](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md)。
+[控制台图解](docs/guide/zh-CN/console.md) · [升级到 0.4.0](docs/releases/0.4.0.md)
+
+<details>
+<summary>MCP 服务、模型故障切换与团队预算</summary>
+
+**从已注册的 MCP 服务发现工具**
+
+[![从已注册的 MCP 服务发现工具](docs/guide/images/gateways.png)](docs/guide/zh-CN/console.md#mcp)
+
+**主供应商限流后切换至备用供应商**
+
+[![主供应商限流后切换至备用供应商](docs/guide/images/llm-explain.png)](docs/guide/zh-CN/console.md#models)
+
+**团队费用、预留金额与剩余预算**
+
+[![团队费用、预留金额与剩余预算](docs/guide/images/llm-budget.png)](docs/guide/zh-CN/console.md#budget)
+
+</details>
+
+**Clever 0.4.0 JVM · 发布预览** · Linux x86-64 · GraalVM JDK 25 · [发布说明](docs/releases/0.4.0.md)
+
+[LLM 记账](docs/llm-replica-contract.md#choose-a-billing-topology)默认使用 `memory`，只允许一个网关接收推理流量。多活时，在每个实例设置 `CLEVER_LLM_ACCOUNTING_MODE=database` 并连接同一可写主库，即可共享每分钟 Token 额度（TPM）、每日 Token 额度和预算预留。每分钟请求数（RPM）、条件限流和并发上限仍按实例计算。
 
 ## 用 Clever 可以做什么？
 
@@ -34,14 +57,12 @@
 
 ## 能力总览
 
-以下说明开发分支能力，不代表所有功能均已包含在 0.3.42 中。
-
 | 能力 | Clever 支持的功能 |
 | --- | --- |
 | **MCP 网关** | 聚合上游 MCP 服务，通过 Virtual Server 暴露工具、资源和提示词。面向客户端支持 MCP `2026-07-28`，涵盖发现、Tasks 与订阅。[MCP 架构](docs/ARCHITECTURE.md#mcp-and-the-unified-catalog) |
 | **Agent 与 API 接入** | 调用 A2A Agent、注册本地 HTTP 工具、导入 OpenAPI 操作。符合条件的 A2A Agent 和 unary gRPC 方法可映射为 MCP 工具。[操作指南](docs/guide/zh-CN/README.md) |
 | **LLM 网关** | 支持 OpenAI 兼容的模型发现、JSON/SSE 对话、函数工具、图片输入、Embeddings 和无状态 Responses。对话模型别名可通过 Anthropic Messages 适配器连接上游。[LLM 指南](docs/llm-registry.md) |
-| **管理与治理** | 在 React 控制台配置网关、Virtual Server、供应商凭证、模型别名和调用令牌。LLM 支持团队权限、按顺序故障转移、用量统计和共享配额。网关身份支持本地登录、JWT、OIDC 和角色权限。[操作指南](docs/guide/zh-CN/README.md) · [OAuth 与安全](docs/OAUTH_SECURITY.md) |
+| **管理与治理** | 在 React 控制台配置网关、Virtual Server、供应商凭证、模型别名和调用令牌。LLM 支持团队权限、按顺序故障转移、用量统计和配额管理。网关身份支持本地登录、JWT、OIDC 和角色权限。[操作指南](docs/guide/zh-CN/README.md) · [OAuth 与安全](docs/OAUTH_SECURITY.md) |
 | **传输与可观测性** | 入站 HTTP/1.1、HTTP/2 和基于 QUIC 的 HTTP/3 共用路由与策略，出站 HTTP 使用 Apache HttpClient Async。提供 Prometheus 指标、日志、审计与可选 OTLP 链路追踪。[架构](docs/ARCHITECTURE.md) · [运维](docs/OPERATIONS.md) |
 
 </details>
@@ -52,23 +73,30 @@
 
 > **让 Agent 查库存，但不能预订** · [运行 Docker 演示](examples/docker-quickstart/README.zh-CN.md)
 >
-> 用 JVM 正式包导入 OpenAPI 示例并验证只读访问。首次运行会在本机构建镜像。
+> 导入 OpenAPI 示例并验证只读访问。Docker 默认用脚本锁定的已发布 JVM 包在本机构建镜像。预览 0.4.0 时，请使用 `--candidate` 并提供本地候选包及已核验的 SHA-256 校验值。
 
-准备受支持的 POSIX 主机和 Java 25 运行环境。0.3.42 JVM 正式版使用 GraalVM JDK 25.4 系列构建和验证。下方本机示例使用 OpenSSL 生成初始登录凭据。
+准备 Linux x86-64 主机和 GraalVM JDK 25。下方示例使用 OpenSSL 生成初始登录凭据。
 
 ### 1. 下载、校验并解压 JVM 安装包
 
-从 [0.3.42 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42) 下载 `clever-0.3.42-jvm.tar.gz`、`jvm-checksums.sha256` 和 `jvm-build-provenance.json`，并放在同一目录。安装包内含 `lib/clever-core.jar`。从源码开发构建请参见[发行包指南](distribution/README.md)。
+0.4.0 正式发布后，从 [GitHub Releases](https://github.com/funky-eyes/clever/releases) 的 0.4.0 条目下载以下四个文件，放入同一目录。发布前体验请使用同一次已验证的 0.4.0 候选构建产物。
+
+- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-core-0.4.0.jar`
+- `jvm-candidate.txt`
+- `jvm-checksums.sha256`
+
+[从源码构建开发版安装包](distribution/README.md#build-an-installation-archive-with-maven)
 
 ```bash
 sha256sum -c jvm-checksums.sha256
 ```
 
-在 macOS 上使用 `shasum -a 256 -c jvm-checksums.sha256`。两个文件均校验通过后再解包。
+三项校验全部通过后，核对 `jvm-candidate.txt` 中的版本、提交和源码树，再解压安装包。
 
 ```sh
-tar -xzf clever-0.3.42-jvm.tar.gz
-cd clever-0.3.42-jvm
+tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
+cd clever-0.4.0-jvm-linux-amd64
 ```
 
 <a id="配置并在本机运行"></a>
@@ -104,7 +132,7 @@ EOF
 
 ### 3. 启动 Clever 并检查健康状态
 
-保存 `conf/clever.properties` 后，在解压得到的安装目录 `clever-0.3.42-jvm/` 下运行以下命令。
+保存 `conf/clever.properties` 后，在解压得到的安装目录 `clever-0.4.0-jvm-linux-amd64/` 下运行以下命令。
 
 ```sh
 ./bin/clever run

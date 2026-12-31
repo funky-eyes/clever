@@ -1,26 +1,35 @@
 # 在本机通过 Docker 体验 Clever
 
+> **Clever 0.4.0 JVM** · 正式包上线并核对校验值后，启动脚本会切换到 0.4.0。切换前，默认演示使用脚本锁定的已发布构建。
+
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
-运行已发布的 Clever **0.3.42 JVM** 包，使用临时内存数据库、自动生成的管理员密码和本地 MCP 测试服务。这是一次性演示：宿主机不需要安装 Java，也不需要外部数据库或模型服务商账号。
+运行 Clever **JVM** 包，使用临时内存数据库、自动生成的管理员密码和本地 MCP 测试服务。这是一次性演示：宿主机不需要安装 Java，也不需要外部数据库或模型服务商账号。
 
 ## 前提条件
 
-- 本机通过 Unix 套接字连接的 Docker 上下文，Docker Engine **28 或更新版本**；同时需要 `curl`、`sha256sum` 或 `shasum`，以及 POSIX shell。
-- 已检出本仓库，有网络连接，宿主机 TCP 端口 6011 未被占用。首次运行会下载已发布的 0.3.42 安装包并在本机构建镜像，不依赖预先发布的 Clever 镜像。
+- 本机通过 Unix 套接字连接的 Docker 上下文，Docker Engine **28 或更新版本**。准备 POSIX shell 和 `sha256sum` 或 `shasum`。
+- 已检出本仓库，有网络连接，宿主机 TCP 端口 6011 未被占用。两种启动方式都在本机构建镜像。
+- `--candidate` 使用支持 gzip 的 `tar` 和 `awk` 读取本地候选包内的清单。默认启动方式使用 `curl` 下载已锁定的公开发行包。下方的端口检查也会用到 `curl`。
 - 可选：宿主机安装 Python 3，用于下方的自动检查。脚本只使用标准库。
 
 Docker 28 以前的版本可能让同一网络段上的其他主机访问发布到本机回环地址的端口。启动脚本拒绝旧版本和远程 Docker 上下文。参见 [Docker 端口发布说明](https://docs.docker.com/engine/network/port-publishing/)。
 
 ## 启动
 
-在仓库根目录运行：
+在 Linux x86-64 上试用已复核的 **0.4.0 JVM 候选包** 时，从可信的候选审查记录取得压缩包的 SHA-256，赋给 `REVIEWED_SHA256`。在仓库根目录运行下方命令。脚本先校验本地文件和包内清单，再构建 `clever-local-demo:0.4.0`。两种启动方式选其一。
+
+```sh
+./examples/docker-quickstart/run.sh --candidate ./clever-0.4.0-jvm-linux-amd64.tar.gz "$REVIEWED_SHA256"
+```
+
+如需运行脚本锁定的公开构建，使用下方命令。
 
 ```sh
 ./examples/docker-quickstart/run.sh
 ```
 
-脚本校验发布包的 SHA-256，构建本地镜像 `clever-local-demo:0.3.42`，然后在前台启动。首次构建可能需要一些时间；看到 `Clever local demo ready` 后再继续。命令**仅在 Docker 宿主机发布 `127.0.0.1:6011`**。Clever 在容器接口上监听，以便 Docker 转发端口。能访问 Docker 守护进程或容器网络的其他进程仍能访问容器。仅在可信的本机使用，不要在共享主机或生产环境运行。
+默认启动时，脚本校验下载包的 SHA-256，构建本地镜像 `clever-local-demo:published`，然后在前台启动。首次构建可能需要一些时间；看到 `Clever local demo ready` 后再继续。命令**仅在 Docker 宿主机发布 `127.0.0.1:6011`**。Clever 在容器接口上监听，以便 Docker 转发端口。能访问 Docker 守护进程或容器网络的其他进程仍能访问容器。仅在可信的本机使用，不要在共享主机或生产环境运行。
 
 ## 用 Agent 身份查询库存
 
@@ -71,6 +80,6 @@ docker exec clever-local-demo python3 /opt/clever-demo/demo.py --call
 
 ## 停止与生产部署
 
-在第一个终端按 Ctrl-C，或运行 `docker stop clever-local-demo`。容器会因 `--rm` 自动删除，内存数据库、临时密码和凭据都会丢失。Docker 日志驱动可能保留转发的日志。本地构建的镜像仍会缓存，如不再需要，可用 `docker image rm clever-local-demo:0.3.42` 删除。
+在第一个终端按 Ctrl-C，或运行 `docker stop clever-local-demo`。容器会因 `--rm` 自动删除，内存数据库、临时密码和凭据都会丢失。Docker 日志驱动可能保留转发的日志。本地构建的镜像仍会缓存。如需清理，候选版运行 `docker image rm clever-local-demo:0.4.0`，默认版运行 `docker image rm clever-local-demo:published`。
 
 演示使用明文 HTTP、临时 H2 数据库、回环上游允许列表和非默认的预热设置。它忽略继承的 `CLEVER_*` 设置，避免意外使用生产配置。这不是生产镜像或部署指南。需要持久化存储、TLS 或运维配置时，请参阅[部署配置](../../docs/CONFIGURATION.md)和[发行包指南](../../distribution/README.md)。

@@ -9,7 +9,7 @@ the **429** fallback path, not every failure or quota-enforcement condition.
 
 ## Run it
 
-1. Start the published **0.3.42 JVM** distribution with a fresh local H2 database
+1. Start the **0.4.0 JVM** distribution with a fresh local H2 database
    using the [Quick Start](../../README.md#quick-start). Before starting, add this
    line to its private `conf/clever.properties`; restart if already running:
 
@@ -27,6 +27,9 @@ the **429** fallback path, not every failure or quota-enforcement condition.
 
    Enter the local bootstrap admin password at the prompt. The script uses Python's
    standard library, and keeps credentials and the one-time caller token in memory.
+   After creating the token, it polls `GET /v1/models` for up to 15 seconds
+   so a freshly loaded snapshot can expose `demo-chat`. It sends a single chat
+   request to Clever. Only the gateway attempts the fallback provider.
    To use the **OpenAI Python SDK** for the actual chat request instead, install the
    SDK in a virtual environment and add `--sdk`:
 

@@ -1,88 +1,58 @@
 # Clever 部署與使用指南
 
-已註冊的 LLM HTTP 路由與 Realtime/FunASR WebSocket 建連，在使用已驗證的 JDBC 執行期策略時，從與呼叫者授權和路由相同的背景交易快照讀取外掛狀態：啟用的 HTTP 鉤子正常執行，關閉的鉤子跳過。代次變更或快照不可用時會拒絕請求，不會重放鉤子或上游呼叫。自訂執行期儲存保留原有行為；啟用的 LLM 快取仍可能在請求時存取資料庫。掛載透傳候選路徑也使用此策略，因此快照不可用時未知路徑可能回傳 503。 如果 LLM HTTP handler 開始處理後策略變更，閘道會回傳結果未知的 HTTP 409，包含 `retryable:false` 與 `x-should-retry:false`，不會重放請求；尚未送出的串流回應會中止。客戶端應將結果視為不確定，不可自動重試。FunASR 交握尚未升級時若策略代次變更，回傳 HTTP 503。
+[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
 
-存在 Tool 或 A2A 外掛綁定時，受支援的 MCP 清單、服務探索及取消通知仍可使用快照並執行全域 MCP 鉤子；`tools/call` 仍可能回退至資料庫路徑。
+Clever 是可自行託管的 AI 閘道，用於連接模型、MCP 服務與代理程式。0.4.0 適用於 Java 25 JVM，Native Image 將另行發布。
 
-目錄 Tool 的團隊綁定由背景一致性交易依資料庫規則預先解析；最多預先計算 256 個團隊與 Tool 組合及 20,000 筆符合的綁定，且沒有不支援的 Agent 綁定時可使用快照。有 Tool 綁定的 Direct Proxy 動態呼叫、超限及其他不支援情形仍使用資料庫路徑；快照未涵蓋的目標會被拒絕。
+## 完成第一次呼叫
 
-Agent 外掛的 `on_error: fail` 和 `ignore` 綁定也可在同一交易中預先解析，最多涵蓋 256 個團隊與 Agent 組合及 20,000 筆符合的綁定。`on_error: disable` 要求失敗後持久停用，仍使用資料庫路徑。
+1. [連接模型，查詢實際處理請求的供應商](console.md#models)
+2. [註冊 MCP 服務，確認用戶端可見的工具](console.md#mcp)
+3. [預覽 OpenAPI 操作，呼叫唯讀工具](console.md#openapi)
 
-實驗性的 Gateway/Tool 快照影子模式預設關閉，只用於背景讀取，**不會減少 MCP 請求的資料庫查詢**。設定及限制見[快照影子模式](../../snapshot-shadow.md)。
+[主控台圖解](console.md) · [升級至 0.4.0](../../releases/0.4.0.md)
 
-正式 MCP 快照與影子模式互相獨立。全域停用的外掛重新啟用後，使用快照的請求可能在重新整理或快照到期前仍看到停用狀態；正常最長有效期為 5 秒，可用 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 調整。資料庫無法提供新鮮快照時，正式 MCP 可繼續使用上一次成功的快照，預設最多一小時，可用 `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` 調整。這段期間可能還未反映撤權。資料庫代理或複寫延遲需另行驗證。
-
-MCP、LLM、檔案、工作、影片、治理和影子快照的預設重新整理週期均為 5 秒，可透過 `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` 調整。排程器會在目前的快照到期前為下一代快照預留載入時間。
-
-使用者委派的 API Token 讓程式在使用者授權的範圍內呼叫模型。例如，團隊指令碼可以使用成員建立的權杖，無須該成員保持登入。如果這名成員失去呼叫權限，閘道在偵測到變更後會拒絕該權杖。
-
-啟用快照時，符合條件的 MCP 請求預設使用 `CLEVER_MCP_AUTHORIZATION_MODE=memory`。各執行個體使用自己的已驗證快照檢查使用者委派的 API Token、帳戶、團隊成員資格和角色。各執行個體成功更新到包含變更的快照後，撤銷權限才會生效，資料庫故障期間可能延遲。需要沿用即時驗證時，請設定 `CLEVER_MCP_AUTHORIZATION_MODE=database`。明確指定 `memory` 時，啟動時必須支援並啟用快照。
-
-LLM 資料平面預設使用[快照授權](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode)，適用於使用者委派的 API Token 和對應到這些權杖的 OIDC 呼叫端。對於管理介面、直接 A2A 呼叫、傳統 MCP 路徑及使用 `database` 模式的資料平面，閘道每次都會即時驗證資料庫中的權杖、帳戶狀態、團隊成員資格與角色授權。需要即時驗證時，若無法存取授權儲存區，閘道會在派送前傳回 HTTP 503。已送出的請求無法撤回。Bootstrap 身分的 API Token 仍須設定有效的 bootstrap 信任錨。
-
-本機 `prompts/get` 與 `resources/read` 在本機雜湊符合規範且唯一、驗證與政策受支援時可使用快照。存在聯邦紀錄時，還要求所有聯邦雜湊符合規範；資源讀取還要求已安裝外掛全域停用，且完整驗證後的目標雜湊不與聯邦紀錄衝突；有歧義或不支援的請求仍走既有資料庫路徑。
-
-
-對符合條件的本機請求，已映射且啟用、沒有相符待處理邀請的 OIDC 使用者可使用同一快照進行驗證、授權、資源讀取及插件政策處理。首次開通及兌換邀請仍使用資料庫路徑。OIDC 簽章金鑰探索或更新仍可能連線身分提供者。
-
-完整驗證通過、沒有 `Mcp-Method` 標頭或使用擴充標頭的擴充通知，在外掛未安裝或全域停用、驗證與政策受支援且未選擇 Direct Proxy 時可使用驗證快照。其他通知維持既有路徑；`notifications/initialized` 仍不受支援。 未安裝 HTTP 前置或後置鉤子時，受支援的通知也可在全域 MCP 外掛啟用時使用已驗證的正式快照，並依所選代次執行 MCP 前置鉤子。在整個外掛鏈執行前後檢查代次和呼叫者，不在各個鉤子之間檢查；觀察到代次變更或撤權時拒絕請求，不會重放鉤子。
-
-符合條件的本機 Prompt/Resource 讀取在外掛啟用時也使用同一快照執行 HTTP、MCP 和資源或 Prompt 鉤子。鉤子執行期間觀察到快照代次變更會拒絕請求，不重放鉤子；外掛自身的外部存取不受此保證。已驗證擴充通知仍有個別的快照條件，其他路徑仍可能同步存取資料庫。
-
-符合條件的根路徑與虛擬伺服器目錄 Tool `tools/list`、`tools/call` 使用同一代呼叫者與 HTTP 外掛政策，亦適用已驗證且已對應的 OIDC 使用者。Tool 處理開始後代次若變更，關聯請求 ID 的 MCP 錯誤包含 `outcome: unknown` 和 `retryable: false`，客戶端不要自動重送。不支援的政策固定使用完整資料庫路徑。OIDC 首次建立帳號、邀請兌現與 Task 持久化維持既有資料庫路徑。
-
-使用正式 MCP 快照的 gRPC Tool 清單和呼叫會從記憶體讀取服務註冊與 Reflection 結果。gRPC 管理 API、工具預覽和舊版 MCP 的 gRPC 路徑仍在收到請求時查詢資料庫。已運行的執行個體上，符合條件的直接 A2A 呼叫適用相同的中斷續用期限，並在派送前依目前快照重新檢查呼叫者和 Agent。快照缺失或逾期時回傳 HTTP 503。舊版 A2A 路徑和程序啟動仍需要資料庫連線。[各路徑在資料庫中斷時的行為](../../CONFIGURATION.md#database-outage-behavior-by-route)
-
-Gateway 熔斷策略會持久化並在背景重新整理；熔斷狀態和半開探測由各副本獨立維護，狀態查詢和重設只作用於處理該管理請求的副本。未設定熔斷策略時不限制請求。策略變更在快照更新後生效；策略快照不可用或過期時拒絕請求。
-
-選用的 Tool 熔斷外掛也由各副本分別維護滾動視窗和半開探測；副本重新啟動後本機狀態重設。
-
-MCP 和 Tool 限流預設關閉，僅設定後生效。各副本使用 Bucket4j 權杖桶獨立計數，重新啟動後重設；副本增加時總放行量可能隨之增加。Tool 綁定僅支援 `backend: memory` 和 `algorithm: token_bucket`；原 `fixed_window`、`sliding_window` 設定須改為權杖桶，不會自動轉換。
-
-MCP 的 `requests` 同時表示每個 `window` 補充的權杖數及桶容量；閒置後最多可一次放行該數量。這不是精確滑動視窗，也不是副本間共用的配額。
-
-選用的 MCP 資料平面稽核使用有界記憶體佇列在背景寫入；直接 A2A 稽核獨立啟用。佇列預設 10,000 筆（`CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY`），滿時丟棄新紀錄。寫入失敗後預設額外重試最多 3 次（`CLEVER_DATA_PLANE_AUDIT_MAX_RETRIES`），每次間隔 1 秒（`CLEVER_DATA_PLANE_AUDIT_RETRY_INTERVAL_MS`，單位毫秒），耗盡後丟棄；重試使用相同紀錄 ID。關閉時在有限時間內盡力清空，崩潰或強制終止可能遺失紀錄。請監控 `clever_audit_data_plane_dropped_total` 和 `clever_audit_writes_failed_total`；此機制不保證零遺失。
-
-直接 A2A 呼叫稽核不受 MCP 稽核開關影響，一律使用相同佇列非同步寫入。
+> **0.4.0 預設使用 `memory` 記帳，只能由一個閘道接收 LLM 流量。若有多個閘道同時服務且共用預算，請在各執行個體設定 `CLEVER_LLM_ACCOUNTING_MODE=database`，啟動前移除舊的 `local` 設定。**
 
 ## 設定檔
 
 將 `conf/clever.properties.example` 複製為 `conf/clever.properties`，設定 `clever.jwt.secret`、`clever.bootstrap.admin.username` 和 `clever.bootstrap.admin.password` 等值。直接執行 JAR 時可在工作目錄使用 `clever.properties`；`CLEVER_CONFIG_FILE` 可指定其他檔案。`CLEVER_JWT_SECRET` 等環境變數優先於檔案設定，其次使用內建預設值。含有密鑰的檔案應設定適當權限。原有 `conf/clever.env` 仍受支援。
 
-
 初始化管理員密碼僅在帳號首次建立時使用；修改設定不會重設資料庫中既有帳號的密碼。持有有效互動式工作階段時，可透過 `POST /users/me/change-password` 修改密碼，現有工作階段會被撤銷。修改啟動設定後需要重新啟動。
-[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
-
-Clever 是採用 Java/GraalVM 資料平面及 JDBC 持久化控制平面的 MCP 閘道。本文介紹 JVM 與 AOT（Native Image）兩種完整部署套件；兩者共用目錄結構與管理腳本。
 
 ## 選擇發行套件
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.42-jvm.tar.gz` | 需要相容的 Java 25 執行環境（建置驗證採用 GraalVM JDK 25），套件不包含 JDK。 |
+| JVM | `clever-0.4.0-jvm-linux-amd64.tar.gz` | 需要相容的 Java 25 執行環境（建置驗證採用 GraalVM JDK 25），套件不包含 JDK。 |
 | AOT | `clever-<version>-aot-linux-amd64.tar.gz` | 以 Linux amd64 原生執行檔運作，不需要 Java，但仍須具備相容的系統函式庫，並通過獨立的 Native Image 發行驗證。 |
 
 從 `main` 原始碼建置的 JVM 安裝包名為 `clever-<version>-jvm-linux-amd64-worktree.tar.gz`。使用 `main` 的封裝工具建置已凍結的 Linux amd64 JVM 候選版本時，封裝檔名為 `clever-<version>-jvm-linux-amd64.tar.gz`。[原始碼封裝](../../../distribution/README.md#build-an-installation-archive-with-maven)
 
 JVM 套件包含 PostgreSQL 與供開發使用的 H2；使用 MySQL 時，需自行取得 Connector/J 並放入 `libs/`。Native 僅支援 PostgreSQL：未將 Connector/J 隨原生程式散布，因其獨立的再散布授權尚未確認；H2 也不在此 PostgreSQL-only 發行範圍內。這是發行選擇，並非 GraalVM 不支援。兩種安裝套件的 PostgreSQL、安全預設值及設定檔與環境變數優先順序一致；直接執行 Native 時需明確設定 PostgreSQL。
 
-> 0.3.42 的 GitHub Release 提供 JVM 安裝套件，內含 `lib/clever-core.jar`。安裝套件隨附專案的 `LICENSE` 與 `NOTICE`。Native Image 採獨立發行驗證。 [0.3.42](https://github.com/funky-eyes/clever/releases/tag/0.3.42)
+> 0.4.0 JVM 安裝套件包含 `lib/clever-core.jar`、`LICENSE` 與 `NOTICE`。Native Image 另行發行。
 
 <a id="解壓縮與啟動"></a>
 
 ## 下載與解壓縮
 
-從發行頁將 `clever-0.3.42-jvm.tar.gz`、`jvm-checksums.sha256` 與 `jvm-build-provenance.json` 下載至同一目錄，先驗證再解壓縮。
+0.4.0 正式發行後，從 [GitHub Releases](https://github.com/funky-eyes/clever/releases) 的 0.4.0 項目下載以下四個檔案，存放於同一目錄。發行前請使用同一次驗證通過的 0.4.0 候選版本。
+
+- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-core-0.4.0.jar`
+- `jvm-candidate.txt`
+- `jvm-checksums.sha256`
 
 ```bash
 sha256sum -c jvm-checksums.sha256
 ```
 
-在 macOS 上使用 `shasum -a 256 -c jvm-checksums.sha256`。兩個檔案均驗證通過後再解壓縮。
+三項校驗全部通過後，確認 `jvm-candidate.txt` 中的版本、提交與原始碼樹，再解壓縮安裝套件。
 
 ```sh
-tar -xzf clever-0.3.42-jvm.tar.gz
-cd clever-0.3.42-jvm
+tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
+cd clever-0.4.0-jvm-linux-amd64
 ```
 
 ## 安全設定
@@ -167,6 +137,41 @@ Direct Proxy 的 `tools/call` 會套用 Tool 前置外掛，並在轉送前驗�
 https://your-clever-host.example/console/
 ```
 
+<a id="llm-start"></a>
+
+## LLM 閘道快速入門
+
+從 AISIX OSS 移轉前，請依供應商核對 [LLM 行為對照表](../../llm-aisix-matrix/README.md)與[後續變更](../../llm-aisix-matrix/evidence.md)。各閘道副本分別限制每分鐘要求數與並行數。資料庫計量模式可共用每分鐘及每日的 Token 預留額度。
+
+1. 本例啟動一個閘道。平台管理員登入 `/console/`，開啟 **LLM 网关 → 平台目录**。
+2. 在供應商頁籤設定上游網址和金鑰。建立模型別名 `support-chat`，選擇供應商並填寫上游模型 ID，如需團隊隔離，可透過 **管理团队授权** 將模型授權給團隊。已有金鑰時，變更目的網址須同時替換或清除金鑰。
+3. 在 **平台目录** 的呼叫方權杖頁籤建立權杖，選取已授權的 `support-chat`，並將僅顯示一次的值儲存到祕密管理工具。模型清單為空時無法呼叫任何模型。輪替時先簽發新權杖並切換用戶端，再撤銷舊權杖。 在 **模型授權** 中可修改允許的模型、暫停或恢復同一個權杖。恢復後可沿用原權杖值，用量和配額仍以原呼叫方 ID 歸集。
+4. 在配額分頁選擇模型或輸入權杖 ID，以正整數設定 RPM、並行數、TPM 和 UTC 每日 token 上限。留白會清除該限制。用量可依模型與呼叫方篩選。平台目錄需要全域 `llm.manage`。團隊讀取需要該團隊的 `llm.read`，寫入需要 `llm.manage`，權杖管理需要已授權的管理工作階段。
+
+安裝 OpenAI Python SDK，將閘道根網址設為 `CLEVER_BASE_URL`，將權杖設為 `CLEVER_CALLER_TOKEN`。
+
+範例會向 `support-chat` 傳送兩次 Chat 請求。程式會先印出第一次請求的 `x-clever-request-id`，再另外發出一次串流請求。
+
+```python
+import os
+from openai import OpenAI
+
+with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
+            api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
+    print([m.id for m in client.models.list().data])
+    chat = {"model": "support-chat", "messages": [{"role": "user", "content": "Hello"}]}
+    response = client.chat.completions.with_raw_response.create(**chat)
+    print("x-clever-request-id", response.headers["x-clever-request-id"])
+    print(response.parse().choices[0].message.content)
+    with client.chat.completions.create(**chat, stream=True,
+            stream_options={"include_usage": True}) as stream:
+        for chunk in stream:
+            if chunk.choices:
+                print(chunk.choices[0].delta.content or "", end="")
+            elif chunk.usage:
+                print(chunk.usage.total_tokens)
+```
+
 ## 註冊 MCP 後端
 
 驗證身分後，可在主控台或管理 API 註冊可存取的 MCP 後端。某些後端另需完成 OAuth 授權；探索與存取受到 RBAC、可見範圍、OAuth 及對外網路政策限制。
@@ -243,7 +248,6 @@ gRPC 管理中的 `timeout_ms` 與 `max_message_bytes` 必須是支援範圍內�
 
 **搜尋團隊：**`GET /teams?search_query=engineering` 僅搜尋呼叫者原本可讀取的團隊，依名稱或描述進行不區分大小寫的子字串比對（最多 500 字元）。未指定或空白搜尋詞時保留原有清單；重複參數、控制字元及超長內容會回應 HTTP 400。搜尋不會洩漏無權查看的團隊。尚未支援上游的 `slug`、游標或 `skip`/`limit` 分頁，因此僅為 ContextForge 團隊搜尋的**部分對齊**。
 
-
 使用者清單可由本機互動式工作階段追加一般全域 `platform_viewer` 角色。這是追加授權，不會取代既有角色；目前介面無法查看或撤銷全域角色。最終授權由伺服器執行。
 
 ## 稽核日誌
@@ -294,41 +298,53 @@ gRPC 管理中的 `timeout_ms` 與 `max_message_bytes` 必須是支援範圍內�
 - HTTP/3 失敗：確認憑證、主機名稱驗證與 UDP 連接埠。
 - `start` 遇到鎖定或符號連結路徑：先檢查運行狀態，使用實際目錄且不可任意移除有效鎖定。
 
-## 相關技術文件
+## 快照、外掛與流量限制的進階設定
 
-- [Clever distribution](../../../distribution/README.md)
-- [JVM release gate](../../jvm-ga.md)
-- [JVM/AOT release candidate](../../release-candidate.md)
-- [ContextForge 相容範圍](../../COMPATIBILITY.md)
+已註冊的 LLM HTTP 路由與 Realtime/FunASR WebSocket 建連，在使用已驗證的 JDBC 執行期策略時，從與呼叫者授權和路由相同的背景交易快照讀取外掛狀態：啟用的 HTTP 鉤子正常執行，關閉的鉤子跳過。代次變更或快照不可用時會拒絕請求，不會重放鉤子或上游呼叫。自訂執行期儲存保留原有行為；啟用的 LLM 快取仍可能在請求時存取資料庫。掛載透傳候選路徑也使用此策略，因此快照不可用時未知路徑可能回傳 503。 如果 LLM HTTP handler 開始處理後策略變更，閘道會回傳結果未知的 HTTP 409，包含 `retryable:false` 與 `x-should-retry:false`，不會重放請求；尚未送出的串流回應會中止。客戶端應將結果視為不確定，不可自動重試。FunASR 交握尚未升級時若策略代次變更，回傳 HTTP 503。
 
-## LLM 閘道快速入門
+存在 Tool 或 A2A 外掛綁定時，受支援的 MCP 清單、服務探索及取消通知仍可使用快照並執行全域 MCP 鉤子；`tools/call` 仍可能回退至資料庫路徑。
 
-從 AISIX OSS 移轉前，請依供應商核對 [LLM 行為對照表](../../llm-aisix-matrix/README.md)與[後續變更](../../llm-aisix-matrix/evidence.md)。各閘道副本分別限制每分鐘要求數與並行數。資料庫計量模式可共用每分鐘及每日的 Token 預留額度。
+目錄 Tool 的團隊綁定由背景一致性交易依資料庫規則預先解析；最多預先計算 256 個團隊與 Tool 組合及 20,000 筆符合的綁定，且沒有不支援的 Agent 綁定時可使用快照。有 Tool 綁定的 Direct Proxy 動態呼叫、超限及其他不支援情形仍使用資料庫路徑；快照未涵蓋的目標會被拒絕。
 
-1. 兩個副本使用同一主資料庫、JWT 簽章金鑰和加密金鑰。平台管理員登入 `/console/`，開啟 **LLM 網關 → 平台目录**。
-2. 在供應商頁籤設定上游網址和金鑰。建立模型別名 `chat`，選擇供應商並填寫上游模型 ID，如需團隊隔離，可透過 **管理团队授权** 將模型授權給團隊。已有金鑰時，變更目的網址須同時替換或清除金鑰。
-3. 在 **平台目录** 的呼叫方權杖頁籤建立權杖，選取已授權的 `chat`，並將僅顯示一次的值儲存到祕密管理工具。模型清單為空時無法呼叫任何模型。輪替時先簽發新權杖並切換用戶端，再撤銷舊權杖。 在 **模型授權** 中可修改允許的模型、暫停或恢復同一個權杖。恢復後可沿用原權杖值，用量和配額仍以原呼叫方 ID 歸集。
-4. 在配額分頁選擇模型或輸入權杖 ID，以正整數設定 RPM、並行數、TPM 和 UTC 每日 token 上限。留白會清除該限制。用量可依模型與呼叫方篩選。平台目錄需要全域 `llm.manage`。團隊讀取需要該團隊的 `llm.read`，寫入需要 `llm.manage`，權杖管理需要已授權的管理工作階段。
+Agent 外掛的 `on_error: fail` 和 `ignore` 綁定也可在同一交易中預先解析，最多涵蓋 256 個團隊與 Agent 組合及 20,000 筆符合的綁定。`on_error: disable` 要求失敗後持久停用，仍使用資料庫路徑。
 
-安裝 OpenAI Python SDK，將閘道根網址設為 `CLEVER_BASE_URL`，將權杖設為 `CLEVER_CALLER_TOKEN`。
+實驗性的 Gateway/Tool 快照影子模式預設關閉，只用於背景讀取，**不會減少 MCP 請求的資料庫查詢**。設定及限制見[快照影子模式](../../snapshot-shadow.md)。
 
-```python
-import os
-from openai import OpenAI
+正式 MCP 快照與影子模式互相獨立。全域停用的外掛重新啟用後，使用快照的請求可能在重新整理或快照到期前仍看到停用狀態；正常最長有效期為 5 秒，可用 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 調整。資料庫無法提供新鮮快照時，正式 MCP 可繼續使用上一次成功的快照，預設最多一小時，可用 `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` 調整。這段期間可能還未反映撤權。資料庫代理或複寫延遲需另行驗證。
 
-with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
-            api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
-    print([m.id for m in client.models.list().data])
-    chat = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
-    print(client.chat.completions.create(**chat).choices[0].message.content)
-    with client.chat.completions.create(**chat, stream=True,
-            stream_options={"include_usage": True}) as stream:
-        for chunk in stream:
-            if chunk.choices:
-                print(chunk.choices[0].delta.content or "", end="")
-            elif chunk.usage:
-                print(chunk.usage.total_tokens)
-```
+MCP、LLM、檔案、工作、影片、治理和影子快照的預設重新整理週期均為 5 秒，可透過 `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` 調整。排程器會在目前的快照到期前為下一代快照預留載入時間。
+
+使用者委派的 API Token 讓程式在使用者授權的範圍內呼叫模型。例如，團隊指令碼可以使用成員建立的權杖，無須該成員保持登入。如果這名成員失去呼叫權限，閘道在偵測到變更後會拒絕該權杖。
+
+啟用快照時，符合條件的 MCP 請求預設使用 `CLEVER_MCP_AUTHORIZATION_MODE=memory`。各執行個體使用自己的已驗證快照檢查使用者委派的 API Token、帳戶、團隊成員資格和角色。各執行個體成功更新到包含變更的快照後，撤銷權限才會生效，資料庫故障期間可能延遲。需要沿用即時驗證時，請設定 `CLEVER_MCP_AUTHORIZATION_MODE=database`。明確指定 `memory` 時，啟動時必須支援並啟用快照。
+
+LLM 資料平面預設使用[快照授權](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode)，適用於使用者委派的 API Token 和對應到這些權杖的 OIDC 呼叫端。對於管理介面、直接 A2A 呼叫、傳統 MCP 路徑及使用 `database` 模式的資料平面，閘道每次都會即時驗證資料庫中的權杖、帳戶狀態、團隊成員資格與角色授權。需要即時驗證時，若無法存取授權儲存區，閘道會在派送前傳回 HTTP 503。已送出的請求無法撤回。Bootstrap 身分的 API Token 仍須設定有效的 bootstrap 信任錨。
+
+本機 `prompts/get` 與 `resources/read` 在本機雜湊符合規範且唯一、驗證與政策受支援時可使用快照。存在聯邦紀錄時，還要求所有聯邦雜湊符合規範；資源讀取還要求已安裝外掛全域停用，且完整驗證後的目標雜湊不與聯邦紀錄衝突；有歧義或不支援的請求仍走既有資料庫路徑。
+
+對符合條件的本機請求，已映射且啟用、沒有相符待處理邀請的 OIDC 使用者可使用同一快照進行驗證、授權、資源讀取及插件政策處理。首次開通及兌換邀請仍使用資料庫路徑。OIDC 簽章金鑰探索或更新仍可能連線身分提供者。
+
+完整驗證通過、沒有 `Mcp-Method` 標頭或使用擴充標頭的擴充通知，在外掛未安裝或全域停用、驗證與政策受支援且未選擇 Direct Proxy 時可使用驗證快照。其他通知維持既有路徑；`notifications/initialized` 仍不受支援。 未安裝 HTTP 前置或後置鉤子時，受支援的通知也可在全域 MCP 外掛啟用時使用已驗證的正式快照，並依所選代次執行 MCP 前置鉤子。在整個外掛鏈執行前後檢查代次和呼叫者，不在各個鉤子之間檢查；觀察到代次變更或撤權時拒絕請求，不會重放鉤子。
+
+符合條件的本機 Prompt/Resource 讀取在外掛啟用時也使用同一快照執行 HTTP、MCP 和資源或 Prompt 鉤子。鉤子執行期間觀察到快照代次變更會拒絕請求，不重放鉤子；外掛自身的外部存取不受此保證。已驗證擴充通知仍有個別的快照條件，其他路徑仍可能同步存取資料庫。
+
+符合條件的根路徑與虛擬伺服器目錄 Tool `tools/list`、`tools/call` 使用同一代呼叫者與 HTTP 外掛政策，亦適用已驗證且已對應的 OIDC 使用者。Tool 處理開始後代次若變更，關聯請求 ID 的 MCP 錯誤包含 `outcome: unknown` 和 `retryable: false`，客戶端不要自動重送。不支援的政策固定使用完整資料庫路徑。OIDC 首次建立帳號、邀請兌現與 Task 持久化維持既有資料庫路徑。
+
+使用正式 MCP 快照的 gRPC Tool 清單和呼叫會從記憶體讀取服務註冊與 Reflection 結果。gRPC 管理 API、工具預覽和舊版 MCP 的 gRPC 路徑仍在收到請求時查詢資料庫。已運行的執行個體上，符合條件的直接 A2A 呼叫適用相同的中斷續用期限，並在派送前依目前快照重新檢查呼叫者和 Agent。快照缺失或逾期時回傳 HTTP 503。舊版 A2A 路徑和程序啟動仍需要資料庫連線。[各路徑在資料庫中斷時的行為](../../CONFIGURATION.md#database-outage-behavior-by-route)
+
+Gateway 熔斷策略會持久化並在背景重新整理；熔斷狀態和半開探測由各副本獨立維護，狀態查詢和重設只作用於處理該管理請求的副本。未設定熔斷策略時不限制請求。策略變更在快照更新後生效；策略快照不可用或過期時拒絕請求。
+
+選用的 Tool 熔斷外掛也由各副本分別維護滾動視窗和半開探測；副本重新啟動後本機狀態重設。
+
+MCP 和 Tool 限流預設關閉，僅設定後生效。各副本使用 Bucket4j 權杖桶獨立計數，重新啟動後重設；副本增加時總放行量可能隨之增加。Tool 綁定僅支援 `backend: memory` 和 `algorithm: token_bucket`；原 `fixed_window`、`sliding_window` 設定須改為權杖桶，不會自動轉換。
+
+MCP 的 `requests` 同時表示每個 `window` 補充的權杖數及桶容量；閒置後最多可一次放行該數量。這不是精確滑動視窗，也不是副本間共用的配額。
+
+選用的 MCP 資料平面稽核使用有界記憶體佇列在背景寫入；直接 A2A 稽核獨立啟用。佇列預設 10,000 筆（`CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY`），滿時丟棄新紀錄。寫入失敗後預設額外重試最多 3 次（`CLEVER_DATA_PLANE_AUDIT_MAX_RETRIES`），每次間隔 1 秒（`CLEVER_DATA_PLANE_AUDIT_RETRY_INTERVAL_MS`，單位毫秒），耗盡後丟棄；重試使用相同紀錄 ID。關閉時在有限時間內盡力清空，崩潰或強制終止可能遺失紀錄。請監控 `clever_audit_data_plane_dropped_total` 和 `clever_audit_writes_failed_total`；此機制不保證零遺失。
+
+直接 A2A 呼叫稽核不受 MCP 稽核開關影響，一律使用相同佇列非同步寫入。
+
+## LLM 端點與原則
 
 | 端點或欄位 | 支援範圍 |
 | --- | --- |
@@ -561,3 +577,10 @@ Messages、Responses、Gemini、文字補全及重新排序可在[通訊協定�
 在 24 小時內將 SDK 回應的 `x-clever-request-id` 貼到路由解釋頁面。呼叫者可查閱自己的摘要，有相應範圍 `llm.manage` 權限的維運人員可查閱選取目標與嘗試時間軸。[請求和嘗試診斷](../../llm-registry.md#request-and-attempt-diagnostics) 呼叫者說明使用每節點最近 8,192 筆的有界記憶體檢視；跨節點或較早請求的首次查詢可能回傳空說明，背景讀取完成後可重試。資料庫中斷時只能讀取本節點已有的說明。
 
 **401** 檢查效期及撤銷狀態。**403** 檢查團隊、工作階段權限、授權與啟用狀態。**409** 重新載入版本。**429** 查看錯誤碼並依 `Retry-After` 重試。**502/504** 檢查供應商及逾時設定。**503** 檢查相依服務或資料庫。SSE 出錯或未收到 `[DONE]` 即結束時，回覆不完整。[API 與租約規則](../../llm-registry.md)
+
+## 相關技術文件
+
+- [Clever distribution](../../../distribution/README.md)
+- [JVM release gate](../../jvm-ga.md)
+- [JVM/AOT release candidate](../../release-candidate.md)
+- [ContextForge 相容範圍](../../COMPATIBILITY.md)

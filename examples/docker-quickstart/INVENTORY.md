@@ -8,10 +8,13 @@ can it place an order anyway?
 
 ## Try the two operations
 
-[Start the disposable Docker demo](README.md#start). The launcher uses the
-0.3.42 JVM release, a local inventory service and a short-lived workload
-credential. No model account is involved. In another terminal, run the check
-again at any time during the first hour.
+[Start the disposable Docker demo](README.md#start). By default the launcher downloads
+a pinned, published JVM package. To preview 0.4.0, pass the local candidate archive
+and its reviewed SHA-256 digest to `--candidate`.
+
+Both options use a local inventory service and a short-lived workload credential.
+No model account is needed. In another terminal, repeat the check at any time
+during the first hour.
 
 ```sh
 docker exec clever-local-demo python3 /opt/clever-demo/inventory.py
@@ -49,7 +52,7 @@ The following subshell copies the demo's private configuration to a temporary
 file, uses the Inspector CLI, and removes the file on exit. Keep the file
 private. It contains a bearer token. Use a Node.js version supported by
 [Inspector 2.19.0](https://github.com/modelcontextprotocol/inspector/releases/tag/2.19.0).
-The release accepts only MCP `2026-07-28`, so select the modern protocol.
+Select `modern` for the demo’s MCP `2026-07-28` protocol.
 
 ```sh
 (
