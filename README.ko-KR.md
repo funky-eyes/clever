@@ -41,6 +41,8 @@ AI 인프라의 라우팅, 보안과 관측을 한곳에서.
 
 **Clever 0.4.0 JVM · 출시 미리 보기** · Linux x86-64 · GraalVM JDK 25 · [릴리스 노트](docs/releases/0.4.0.md)
 
+[LLM 사용량 관리](docs/llm-replica-contract.md#choose-a-billing-topology)의 기본 모드는 `memory`입니다. 이 모드에서는 게이트웨이 한 대만 추론 요청을 받아야 합니다. 여러 대가 동시에 요청을 받으려면 모든 인스턴스에 `CLEVER_LLM_ACCOUNTING_MODE=database`를 설정하고 쓰기 가능한 동일한 주 데이터베이스에 연결하세요. 분당 토큰 한도(TPM), 일일 토큰 한도와 예산 예약액을 공유할 수 있습니다. 분당 요청 수(RPM), 조건부 속도 제한과 동시 실행 한도는 인스턴스별로 적용됩니다.
+
 ## Clever로 할 수 있는 일
 
 | 🔌 여러 MCP 서버를 하나의 입구로 | 🤖 모델 프로바이더를 하나의 API로 | 🛠️ REST API를 Agent 도구로 |
@@ -72,7 +74,7 @@ AI 인프라의 라우팅, 보안과 관측을 한곳에서.
 
 > **에이전트에 재고 조회만 허용하기** · [Docker 데모 실행](examples/docker-quickstart/README.ko-KR.md)
 >
-> JVM 정식 버전으로 OpenAPI 예제를 가져와 읽기 전용 접근을 확인합니다. 처음 실행할 때 로컬에서 이미지를 빌드합니다.
+> OpenAPI 예제를 가져와 읽기 전용 접근을 확인합니다. 기본적으로 스크립트에 지정된 공개 JVM 배포본으로 로컬에서 Docker 이미지를 빌드합니다. 0.4.0을 미리 사용하려면 `--candidate`에 로컬 출시 후보 압축 파일과 검증된 SHA-256 값을 지정하세요.
 
 Linux x86-64와 GraalVM JDK 25를 준비하세요. 로컬 예제에서는 OpenSSL로 초기 로그인 정보를 생성합니다.
 

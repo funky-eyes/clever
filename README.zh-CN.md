@@ -41,6 +41,8 @@
 
 **Clever 0.4.0 JVM · 发布预览** · Linux x86-64 · GraalVM JDK 25 · [发布说明](docs/releases/0.4.0.md)
 
+[LLM 记账](docs/llm-replica-contract.md#choose-a-billing-topology)默认使用 `memory`，只允许一个网关接收推理流量。多活时，在每个实例设置 `CLEVER_LLM_ACCOUNTING_MODE=database` 并连接同一可写主库，即可共享每分钟 Token 额度（TPM）、每日 Token 额度和预算预留。每分钟请求数（RPM）、条件限流和并发上限仍按实例计算。
+
 ## 用 Clever 可以做什么？
 
 | 🔌 统一多个 MCP 服务入口 | 🤖 统一调用模型供应商 | 🛠️ 把 REST API 变成 Agent 工具 |
@@ -60,7 +62,7 @@
 | **MCP 网关** | 聚合上游 MCP 服务，通过 Virtual Server 暴露工具、资源和提示词。面向客户端支持 MCP `2026-07-28`，涵盖发现、Tasks 与订阅。[MCP 架构](docs/ARCHITECTURE.md#mcp-and-the-unified-catalog) |
 | **Agent 与 API 接入** | 调用 A2A Agent、注册本地 HTTP 工具、导入 OpenAPI 操作。符合条件的 A2A Agent 和 unary gRPC 方法可映射为 MCP 工具。[操作指南](docs/guide/zh-CN/README.md) |
 | **LLM 网关** | 支持 OpenAI 兼容的模型发现、JSON/SSE 对话、函数工具、图片输入、Embeddings 和无状态 Responses。对话模型别名可通过 Anthropic Messages 适配器连接上游。[LLM 指南](docs/llm-registry.md) |
-| **管理与治理** | 在 React 控制台配置网关、Virtual Server、供应商凭证、模型别名和调用令牌。LLM 支持团队权限、按顺序故障转移、用量统计和共享配额。网关身份支持本地登录、JWT、OIDC 和角色权限。[操作指南](docs/guide/zh-CN/README.md) · [OAuth 与安全](docs/OAUTH_SECURITY.md) |
+| **管理与治理** | 在 React 控制台配置网关、Virtual Server、供应商凭证、模型别名和调用令牌。LLM 支持团队权限、按顺序故障转移、用量统计和配额管理。网关身份支持本地登录、JWT、OIDC 和角色权限。[操作指南](docs/guide/zh-CN/README.md) · [OAuth 与安全](docs/OAUTH_SECURITY.md) |
 | **传输与可观测性** | 入站 HTTP/1.1、HTTP/2 和基于 QUIC 的 HTTP/3 共用路由与策略，出站 HTTP 使用 Apache HttpClient Async。提供 Prometheus 指标、日志、审计与可选 OTLP 链路追踪。[架构](docs/ARCHITECTURE.md) · [运维](docs/OPERATIONS.md) |
 
 </details>
@@ -71,7 +73,7 @@
 
 > **让 Agent 查库存，但不能预订** · [运行 Docker 演示](examples/docker-quickstart/README.zh-CN.md)
 >
-> 用 JVM 正式包导入 OpenAPI 示例并验证只读访问。首次运行会在本机构建镜像。
+> 导入 OpenAPI 示例并验证只读访问。Docker 默认用脚本锁定的已发布 JVM 包在本机构建镜像。预览 0.4.0 时，请使用 `--candidate` 并提供本地候选包及已核验的 SHA-256 校验值。
 
 准备 Linux x86-64 主机和 GraalVM JDK 25。下方示例使用 OpenSSL 生成初始登录凭据。
 

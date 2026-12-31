@@ -41,6 +41,8 @@ Route, secure and observe your AI infrastructure from one place.
 
 **Clever 0.4.0 JVM · Release preview** · Linux x86-64 · GraalVM JDK 25 · [Release notes](docs/releases/0.4.0.md)
 
+[LLM accounting](docs/llm-replica-contract.md#choose-a-billing-topology) defaults to `memory`, which requires one active gateway for inference. For multiple active gateways, set `CLEVER_LLM_ACCOUNTING_MODE=database` on every instance and use the same writable primary to share TPM, daily token limits and budget reservations. RPM, conditional rate limits and concurrency remain per instance.
+
 ## What can you build?
 
 | 🔌 One entrance for MCP servers | 🤖 One API for model providers | 🛠️ Turn REST APIs into agent tools |
@@ -60,7 +62,7 @@ Route, secure and observe your AI infrastructure from one place.
 | **MCP gateway** | Federate MCP servers and expose tools, resources and prompts through Virtual Servers. The downstream MCP protocol is `2026-07-28`, with discovery, Tasks and subscriptions. [MCP architecture](docs/ARCHITECTURE.md#mcp-and-the-unified-catalog) |
 | **Agent and API integration** | Invoke A2A agents, register local HTTP tools and import OpenAPI operations. Project eligible A2A agents and unary gRPC methods as MCP tools. [Operator guide](docs/guide/en-US/README.md) |
 | **LLM gateway** | OpenAI-compatible model discovery, chat in JSON or SSE, function tools, image input, embeddings and stateless Responses. Chat aliases can use the upstream Anthropic Messages adapter. [LLM guide](docs/llm-registry.md) |
-| **Management and governance** | Configure gateways, Virtual Servers, provider credentials, model aliases and caller tokens in the React console. Team permissions, ordered LLM failover, usage accounting and shared quotas control access to models. Local login, JWT, OIDC and role-based access cover gateway identity. [Operator guide](docs/guide/en-US/README.md) · [OAuth and security](docs/OAUTH_SECURITY.md) |
+| **Management and governance** | Configure gateways, Virtual Servers, provider credentials, model aliases and caller tokens in the React console. Team permissions, ordered LLM failover, usage accounting and quotas control access to models. Local login, JWT, OIDC and role-based access cover gateway identity. [Operator guide](docs/guide/en-US/README.md) · [OAuth and security](docs/OAUTH_SECURITY.md) |
 | **Transport and observability** | Inbound HTTP/1.1, HTTP/2 and HTTP/3 over QUIC share routing and policy. Outbound HTTP uses Apache HttpClient Async. Prometheus metrics, logs, audit and optional OTLP tracing support operations. [Architecture](docs/ARCHITECTURE.md) · [Operations](docs/OPERATIONS.md) |
 
 </details>
@@ -69,7 +71,7 @@ Route, secure and observe your AI infrastructure from one place.
 
 > **Let an agent check stock without reserving it** · [Run the Docker demo](examples/docker-quickstart/README.md)
 >
-> Imports a sample OpenAPI document and checks the read-only result with the JVM release. The first run builds a local image.
+> Import a sample OpenAPI document and verify read-only access. Docker builds a local image from a pinned, published JVM package by default. To preview 0.4.0, use `--candidate` with the local archive and its reviewed SHA-256 digest.
 
 Use Linux x86-64 with GraalVM JDK 25. The local example uses OpenSSL to generate credentials.
 
