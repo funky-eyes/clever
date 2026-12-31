@@ -4,6 +4,7 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.function.BiPredicate;
+import java.util.function.BinaryOperator;
 
 /** Bounded validation of background reads on a READ COMMITTED pool. */
 final class JdbcSnapshotRead {
@@ -27,6 +28,12 @@ final class JdbcSnapshotRead {
      */
     static <T, E extends Exception> T load(DataSource source, Reader<T, E> reader, BiPredicate<T, T> matches)
             throws E, SQLException {
+        return load(source, reader, matches, (previous, current) -> current);
+    }
+
+    static <T, E extends Exception> T load(
+            DataSource source, Reader<T, E> reader, BiPredicate<T, T> matches, BinaryOperator<T> verified)
+            throws E, SQLException {
         try (var connection = source.getConnection()) {
             if (connection.getTransactionIsolation() != Connection.TRANSACTION_READ_COMMITTED)
                 throw new IllegalStateException("READ COMMITTED isolation required");
@@ -38,8 +45,9 @@ final class JdbcSnapshotRead {
                     T current = reader.read(connection);
                     T prior = previous;
                     if (ExactSnapshotJson.verifyReads(() -> matches.test(prior, current))) {
+                        T result = verified.apply(prior, current);
                         connection.commit();
-                        return current;
+                        return result;
                     }
                     previous = current;
                 }

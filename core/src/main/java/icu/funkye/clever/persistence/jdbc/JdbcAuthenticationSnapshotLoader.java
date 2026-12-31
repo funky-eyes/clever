@@ -62,7 +62,10 @@ public final class JdbcAuthenticationSnapshotLoader {
     /** The caller must ensure this datasource points to the primary and impose a bounded snapshot lifetime. */
     public Snapshot load() throws Exception {
         long now = epochSeconds.getAsLong();
-        return JdbcSnapshotRead.load(primary, c -> load(c, now), Snapshot::sameData);
+        // A login seen only in the later scan must wait for a subsequent refresh. Every
+        // session we publish, and all authority behind it, must have been observed twice.
+        return JdbcSnapshotRead.load(
+                primary, c -> load(c, now), Snapshot::sameDataExceptAddedSessions, (previous, current) -> previous);
     }
 
     /** Reads on the caller-owned transaction without committing or closing it. */
@@ -70,7 +73,11 @@ public final class JdbcAuthenticationSnapshotLoader {
         return load(connection, epochSeconds.getAsLong());
     }
 
-    private Snapshot load(Connection c, long now) throws Exception {
+    long expiryCutoff() {
+        return epochSeconds.getAsLong();
+    }
+
+    Snapshot load(Connection c, long now) throws Exception {
         Map<String, User> users = new LinkedHashMap<>();
         try (var s = c.prepareStatement("SELECT id,username,email,display_name,enabled,is_admin FROM clever_user");
                 var r = s.executeQuery()) {

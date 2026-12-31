@@ -139,11 +139,17 @@ the maximum age. If you set a maximum age below five seconds and omit the interv
 interval stays at one quarter of that age.
 
 The JDBC pool sets `READ COMMITTED` when creating connections. Business transactions inherit it.
-A background refresh compares two consecutive reads of the authorization and routing data.
-If they differ, it reads once more. If the last two still differ, the refresh fails and the
-previous snapshot keeps its original expiry. This takes extra reads at refresh time. A change
-that is reverted between reads can go undetected. Live LLM balances, counters and cooldowns
-come from the latest observation and can move independently of the policy configuration.
+A background refresh compares two consecutive reads of authorization and routing data.
+Both reads and any retry use one expiry cutoff. Each request still checks credentials at
+request time. New logins do not block a refresh. Only sessions present and unchanged in both reads are
+published. A revoked or modified session, a permission change or a routing change requires
+another read. If the last two reads still disagree, the refresh fails and the previous
+snapshot keeps its original expiry. This adds background reads. A change reverted between
+reads can go undetected.
+
+Live LLM balances, counters and cooldowns come from the latest observation. A video job
+may advance to a newer revision while its owner and routing stay unchanged. A terminal
+job must remain unchanged. File bindings and event cursors must also match across reads.
 
 **MCP authorization upgrade.** With supported snapshots enabled, eligible MCP requests now
 default to `CLEVER_MCP_AUTHORIZATION_MODE=memory` (property `clever.mcp.authorization.mode`).

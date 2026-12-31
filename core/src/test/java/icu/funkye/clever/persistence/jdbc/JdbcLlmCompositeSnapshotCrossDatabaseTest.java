@@ -187,6 +187,164 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
                         .doesNotContain("u.provider_id")));
     }
 
+    private static void checkVideoRefresh(
+            JdbcStorageBackend backend, LlmJobStore.Entry video, LlmJobStore.Entry fineTune, LlmFileStore.Entry output)
+            throws Exception {
+        var stores = backend.stores();
+        var jobs = stores.require(LlmJobStore.class);
+        var db = ((JdbcRegistryStore) stores.require(RegistryStore.class)).snapshotDataSource();
+        // Decorate only the test connection without widening the production constructor.
+        var constructor = JdbcLlmResourceSnapshotLoader.class.getDeclaredConstructor(javax.sql.DataSource.class);
+        constructor.setAccessible(true);
+        var current = new java.util.concurrent.atomic.AtomicReference<>(video);
+        enum Change {
+            CALLER,
+            PROVIDER_VERSION,
+            ORDINARY_REVISION,
+            VIDEO_PROGRESS
+        }
+        for (var change : Change.values()) {
+            var reads = new java.util.concurrent.atomic.AtomicInteger();
+            var observed = (javax.sql.DataSource) java.lang.reflect.Proxy.newProxyInstance(
+                    javax.sql.DataSource.class.getClassLoader(),
+                    new Class<?>[] {javax.sql.DataSource.class},
+                    (proxy, method, args) -> {
+                        Object value = method.invoke(db, args);
+                        if (!(value instanceof Connection c)) return value;
+                        return java.lang.reflect.Proxy.newProxyInstance(
+                                Connection.class.getClassLoader(),
+                                new Class<?>[] {Connection.class},
+                                (ignored, call, parameters) -> {
+                                    if (call.getName().equals("prepareStatement")
+                                            && parameters[0] instanceof String sql
+                                            && sql.contains("FROM clever_llm_job j")) {
+                                        int pass = reads.incrementAndGet();
+                                        if (change == Change.VIDEO_PROGRESS) {
+                                            String json = "{\"progress\":" + pass + "}";
+                                            var progress = new LlmJobStore.Snapshot(
+                                                    json, "running", false, null, null, null, null);
+                                            current.set(jobs.update(current.get(), progress));
+                                        } else if (pass > 1) {
+                                            // Change on pass two and restore on pass three.
+                                            var target = change == Change.ORDINARY_REVISION ? fineTune : video;
+                                            String column =
+                                                    switch (change) {
+                                                        case CALLER -> "caller_id";
+                                                        case PROVIDER_VERSION -> "provider_version";
+                                                        case ORDINARY_REVISION -> "revision";
+                                                        default -> throw new AssertionError(change);
+                                                    };
+                                            long original = change == Change.PROVIDER_VERSION
+                                                    ? target.providerVersion()
+                                                    : target.revision();
+                                            try (var writer = db.getConnection();
+                                                    var update = writer.prepareStatement(
+                                                            "UPDATE clever_llm_job SET " + column + "=? WHERE id=?")) {
+                                                if (change == Change.CALLER)
+                                                    update.setString(1, pass == 2 ? "other-caller" : target.callerId());
+                                                else update.setLong(1, pass == 2 ? original + 1 : original);
+                                                update.setString(2, target.id());
+                                                assertThat(update.executeUpdate())
+                                                        .isOne();
+                                            }
+                                        }
+                                    }
+                                    try {
+                                        return call.invoke(c, parameters);
+                                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+                    });
+            var loader = constructor.newInstance(observed);
+            if (change != Change.VIDEO_PROGRESS) {
+                assertThatThrownBy(loader::load)
+                        .isInstanceOf(java.sql.SQLException.class)
+                        .hasMessage("Snapshot changed during READ COMMITTED refresh");
+                assertThat(reads).hasValue(3);
+                continue;
+            }
+            var snapshot = loader.load();
+            assertThat(reads.get()).isBetween(2, 3);
+            assertThat(current.get().revision()).isEqualTo(video.revision() + reads.get());
+            assertThat(snapshot.jobs()).containsEntry(video.id(), current.get()).containsEntry(fineTune.id(), fineTune);
+            assertThat(snapshot.events().get(fineTune.id())).containsEntry("event", "native-event");
+            assertThat(snapshot.files().get(output.id()).deleted()).isTrue();
+            assertThat(snapshot.files().get(output.id()).sourceJobId()).isEqualTo(fineTune.id());
+            assertThat(JdbcLlmVideoSnapshotLoader.forVerifiedStores(stores).load())
+                    .containsEntry(video.id(), current.get());
+        }
+    }
+
+    @Test
+    void resourceRefreshAcceptsOnlyForwardVideoProgressWithStableBindings() {
+        var queued = resource("video", "caller", 1, "queued", false);
+        var running = resource("video", "caller", 2, "running", false);
+        var completed = resource("video", "caller", 3, "completed", true);
+        assertThat(queued.matchesRead(queued)).isTrue();
+        assertThat(queued.matchesRead(running)).isTrue();
+        assertThat(running.matchesRead(completed)).isTrue();
+        assertThat(running.matchesRead(queued)).isFalse();
+        assertThat(queued.matchesRead(resource("video", "caller", 1, "running", false)))
+                .isFalse();
+        assertThat(completed.matchesRead(resource("video", "caller", 4, "running", false)))
+                .isFalse();
+        assertThat(queued.matchesRead(resource("video", "other", 2, "running", false)))
+                .isFalse();
+        assertThat(resource("fine_tune", "caller", 1, "queued", false)
+                        .matchesRead(resource("fine_tune", "caller", 2, "running", false)))
+                .isFalse();
+        var empty = new JdbcLlmResourceSnapshotLoader.Snapshot(Map.of(), Map.of(), Map.of(), 0);
+        assertThat(queued.matchesRead(empty)).isFalse();
+        assertThat(empty.matchesRead(queued)).isFalse();
+        assertThat(queued.matchesRead(new JdbcLlmResourceSnapshotLoader.Snapshot(
+                        Map.of(), running.jobs(), Map.of("job", Map.of("public", "native")), 0)))
+                .isFalse();
+        var file = new LlmFileStore.Entry(
+                "file",
+                "team",
+                "alias",
+                "model",
+                "provider",
+                1,
+                "upstream-file",
+                "output",
+                "result",
+                1,
+                1,
+                "processed",
+                null);
+        assertThat(queued.matchesRead(new JdbcLlmResourceSnapshotLoader.Snapshot(
+                        Map.of("file", new JdbcLlmResourceSnapshotLoader.FileBinding(file, "job", false)),
+                        running.jobs(),
+                        Map.of(),
+                        0)))
+                .isFalse();
+    }
+
+    private static JdbcLlmResourceSnapshotLoader.Snapshot resource(
+            String kind, String caller, long revision, String status, boolean terminal) {
+        Map<String, LlmJobStore.Input> inputs = "video".equals(kind)
+                ? Map.of()
+                : Map.of("input", new LlmJobStore.Input("input", "native", "alias", "model"));
+        var job = new LlmJobStore.Entry(
+                "job",
+                kind,
+                "team",
+                caller,
+                "alias",
+                "model",
+                "provider",
+                1,
+                "wire",
+                "upstream",
+                inputs,
+                100,
+                revision,
+                new LlmJobStore.Snapshot("{}", status, terminal, null, null, null, null));
+        return new JdbcLlmResourceSnapshotLoader.Snapshot(Map.of(), Map.of(job.id(), job), Map.of(), 0);
+    }
+
     private static void verify(String engine, String dialect) throws Exception {
         assumeTrue("true".equals(System.getenv("CLEVER_SNAPSHOT_ISOLATED_DB")));
         String prefix = "CLEVER_TEST_" + engine + "_";
@@ -326,6 +484,7 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
             assertThat(resourceSnapshot.files().get(output.id()).sourceJobId()).isEqualTo(fineTune.id());
             assertThat(resourceSnapshot.jobs()).containsEntry(fineTune.id(), fineTune);
             assertThat(resourceSnapshot.events().get(fineTune.id())).containsEntry("event", "native-event");
+            checkVideoRefresh(first, video, fineTune, output);
             stores.require(LlmQuotaStore.class)
                     .replace(
                             team, LlmQuotaStore.Scope.MODEL, modelId, 0, new LlmQuotaStore.Limits(3L, 2L, 100L, 1000L));

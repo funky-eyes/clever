@@ -265,19 +265,31 @@ public final class JdbcLlmCompositeSnapshotLoader {
     }
 
     public Snapshot load() throws Exception {
+        // Time passing between scans is not a revocation. Requests still check their own clock.
+        long cutoff = authentication.expiryCutoff();
         // Accounting counters and cooldowns can move continuously. Validate the permissions, credentials
         // and policy configuration, then return the newer observation including its current counters.
         return JdbcSnapshotRead.load(
                 primary,
-                this::read,
-                (previous, current) -> previous.authentication().sameData(current.authentication())
-                        && previous.sameRoutingConfiguration(current));
+                connection -> read(connection, cutoff),
+                (previous, current) -> previous.authentication().sameDataExceptAddedSessions(current.authentication())
+                        && previous.sameRoutingConfiguration(current),
+                // Only publish sessions present in both scans. Counters and cooldowns can advance independently.
+                (previous, current) -> new Snapshot(
+                        previous.authentication(),
+                        current.routes(),
+                        current.prices(),
+                        current.quotas(),
+                        current.budgets(),
+                        current.pluginRuntime(),
+                        current.policyGeneration(),
+                        current.subjectGeneration()));
     }
 
-    private Snapshot read(Connection connection) throws Exception {
+    private Snapshot read(Connection connection, long cutoff) throws Exception {
         return new Snapshot(
-                authentication.load(connection),
-                JdbcLlmRouteSnapshot.load(connection, registry),
+                authentication.load(connection, cutoff),
+                JdbcLlmRouteSnapshot.load(connection, registry, cutoff),
                 JdbcLlmUsageStore.loadPrices(connection),
                 JdbcLlmQuotaSnapshot.load(connection),
                 JdbcLlmBudgetSnapshot.load(connection),

@@ -46,13 +46,13 @@ public final class JdbcCompositeSnapshotLoader {
             return pluginPolicy != null
                     && governancePolicy != null
                     && governancePolicy.available()
-                    && matchesRead(other);
+                    && other != null
+                    && authentication.sameData(other.authentication)
+                    && sameCatalogAndPolicies(other);
         }
 
-        private boolean matchesRead(Snapshot other) {
-            return other != null
-                    && authentication.sameData(other.authentication)
-                    && catalog.sameData(other.catalog)
+        private boolean sameCatalogAndPolicies(Snapshot other) {
+            return catalog.sameData(other.catalog)
                     && (resourcesAndPrompts == null
                             ? other.resourcesAndPrompts == null
                             : resourcesAndPrompts.sameData(other.resourcesAndPrompts))
@@ -221,15 +221,27 @@ public final class JdbcCompositeSnapshotLoader {
     }
 
     public Snapshot load() throws Exception {
-        return JdbcSnapshotRead.load(primary, this::read, Snapshot::matchesRead);
+        return loadWithClock(authentication::expiryCutoff);
     }
 
-    private Snapshot read(Connection connection) throws Exception {
+    Snapshot loadWithClock(java.util.function.LongSupplier clock) throws Exception {
+        // Time passing between scans is not a revocation. Requests still check their own clock.
+        long cutoff = clock.getAsLong();
+        // Publish only sessions verified by both scans. New logins do not invalidate other callers.
+        return JdbcSnapshotRead.load(
+                primary,
+                connection -> read(connection, cutoff),
+                (first, second) -> first.authentication.sameDataExceptAddedSessions(second.authentication)
+                        && first.sameCatalogAndPolicies(second),
+                (first, second) -> first);
+    }
+
+    private Snapshot read(Connection connection, long cutoff) throws Exception {
         var catalogSnapshot = catalog.load(connection);
-        var authenticationSnapshot = authentication.load(connection);
+        var authenticationSnapshot = authentication.load(connection, cutoff);
         if (workloadEnabled) {
-            authenticationSnapshot = authenticationSnapshot.withWorkloads(JdbcWorkloadAuthenticationSnapshot.load(
-                    connection, java.time.Instant.now().getEpochSecond()));
+            authenticationSnapshot =
+                    authenticationSnapshot.withWorkloads(JdbcWorkloadAuthenticationSnapshot.load(connection, cutoff));
         }
         var pluginPolicy =
                 pluginCapabilities == null ? null : JdbcPluginPolicySnapshotLoader.load(connection, pluginCapabilities);
