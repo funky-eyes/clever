@@ -6,6 +6,8 @@ import json
 import secrets
 import sys
 import threading
+import time
+import urllib.error
 import urllib.request
 
 
@@ -36,6 +38,29 @@ class Provider(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
+
+
+def wait_for_alias(opener, caller, alias):
+    """Poll only discovery while the freshly issued grant reaches the gateway."""
+    request = urllib.request.Request('http://127.0.0.1:6011/v1/models',
+                                     headers={'Authorization': 'Bearer ' + caller})
+    deadline = time.monotonic() + 15
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            with opener.open(request, timeout=min(5, remaining)) as response:
+                body = json.load(response)
+            models = body.get('data') if isinstance(body, dict) else None
+            if not isinstance(models, list) or not all(
+                    isinstance(model, dict) and isinstance(model.get('id'), str) for model in models):
+                raise ValueError('Unexpected model discovery response')
+            if any(model['id'] == alias for model in models):
+                return
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code not in (401, 503):
+                raise
+        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+    raise TimeoutError('The new caller could not discover the demo model within 15 seconds')
 
 
 def main():
@@ -73,6 +98,7 @@ def main():
         request('PUT', base + f'quotas/models/{model}', {'version': 0, 'daily_tokens': 1000}, session)
         caller = request('POST', '/tokens', {'name': 'llm-routing-demo', 'team_id': team,
             'permissions': ['llm.invoke'], 'allowed_model_ids': [model]}, session)['access_token']
+        wait_for_alias(opener, caller, 'demo-chat')
         messages = [{'role': 'user', 'content': 'Hello'}]
         if '--sdk' in sys.argv:
             import httpx

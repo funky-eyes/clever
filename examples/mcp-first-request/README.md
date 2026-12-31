@@ -6,8 +6,8 @@ third-party MCP servers. No API key is needed.
 
 ## Run it
 
-1. Follow the [JVM Quick Start](../../README.md#quick-start) for the published
-   **0.3.42** distribution and a fresh, disposable local H2 database. Before starting
+1. Follow the [JVM Quick Start](../../README.md#quick-start) for the
+   **0.4.0 JVM** distribution and a fresh, disposable local H2 database. Before starting
    Clever, add the following to its private `conf/clever.properties` (restart Clever
    if it is already running):
 

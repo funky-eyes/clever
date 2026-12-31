@@ -5,13 +5,25 @@ The independent `JVM Release Candidate` and original `Release Candidate` workflo
 
 **UI scope:** The console includes multiple management workflows; implementation and acceptance status are tracked in [Console parity and acceptance status](CONSOLE_PARITY_STATUS.md). Menu presence or migrating widgets to Ant Design does not establish full frontend acceptance or backend/UI parity.
 
-## Published JVM installer
+Review the [0.4.0 changes and upgrade rehearsal](releases/0.4.0.md) before
+freezing a JVM candidate.
 
-Download `clever-0.3.42-jvm.tar.gz`, `jvm-build-provenance.json` and `jvm-checksums.sha256` from the [0.3.42 release](https://github.com/funky-eyes/clever/releases/tag/0.3.42). Verify both files against the manifest with `sha256sum -c jvm-checksums.sha256` on Linux or `shasum -a 256 -c jvm-checksums.sha256` on macOS. The installer contains `lib/clever-core.jar`. See the [installation instructions](../distribution/README.md#0342-jvm-installer).
+## 0.4.0 JVM installer
+
+Check the files from one verified workflow run together. After publication,
+the same files should be available in the 0.4.0 entry on [GitHub Releases](https://github.com/funky-eyes/clever/releases).
+
+- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-core-0.4.0.jar`
+- `jvm-candidate.txt`
+- `jvm-checksums.sha256`
+
+Run `sha256sum -c jvm-checksums.sha256` and confirm the candidate version, commit
+and tree before following the [installation instructions](../distribution/README.md#040-jvm-installer).
 
 ## JVM release scope for review
 
-Product and security owners must approve the enabled features and verify the effective configuration of each candidate. The [0.3.42 release notes](https://github.com/funky-eyes/clever/releases/tag/0.3.42) describe the published JVM release. Use [Context Forge](COMPATIBILITY.md) as a functional reference within the approved scope.
+Product and security owners must approve the enabled features and verify the effective configuration of each candidate. Use [Context Forge](COMPATIBILITY.md) as a functional reference within the approved scope.
 
 | Category | Proposed commitment or action |
 | --- | --- |

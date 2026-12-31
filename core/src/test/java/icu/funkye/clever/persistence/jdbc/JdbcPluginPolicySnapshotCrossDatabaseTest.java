@@ -37,6 +37,7 @@ class JdbcPluginPolicySnapshotCrossDatabaseTest {
         String url = System.getenv("CLEVER_TEST_" + database + "_URL");
         assumeTrue(url != null && !url.isBlank(), "database not configured");
         HikariConfig config = new HikariConfig();
+        config.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
         config.setJdbcUrl(url);
         config.setUsername(System.getenv("CLEVER_TEST_" + database + "_USER"));
         config.setPassword(System.getenv("CLEVER_TEST_" + database + "_PASSWORD"));
@@ -68,7 +69,6 @@ class JdbcPluginPolicySnapshotCrossDatabaseTest {
                     "test");
             JdbcPluginPolicySnapshotLoader.Snapshot snapshot;
             try (Connection c = ds.getConnection()) {
-                c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
                 c.setAutoCommit(false);
                 snapshot = JdbcPluginPolicySnapshotLoader.load(
                         c, new JdbcPluginPolicySnapshotLoader.Capabilities(false, true, true));
@@ -84,7 +84,6 @@ class JdbcPluginPolicySnapshotCrossDatabaseTest {
             var jdbcAgents = agents.resolve(caseTeam, caseAgent);
             JdbcPluginPolicySnapshotLoader.Snapshot resolved;
             try (Connection c = ds.getConnection()) {
-                c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
                 c.setAutoCommit(false);
                 var sameTransaction = JdbcPluginPolicySnapshotLoader.load(
                         c, new JdbcPluginPolicySnapshotLoader.Capabilities(false, true, true));
@@ -118,7 +117,6 @@ class JdbcPluginPolicySnapshotCrossDatabaseTest {
                     .isInstanceOf(IllegalStateException.class);
             JdbcPluginPolicySnapshotLoader.Snapshot agentResolved;
             try (Connection c = ds.getConnection()) {
-                c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
                 c.setAutoCommit(false);
                 agentResolved = JdbcResolvedAgentPolicyLoader.resolveKeys(
                         c,

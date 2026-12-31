@@ -138,7 +138,6 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
     }
 
     static void transaction(Connection c) throws SQLException {
-        c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
         c.setAutoCommit(false);
     }
 

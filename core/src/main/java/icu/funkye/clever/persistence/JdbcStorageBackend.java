@@ -36,6 +36,7 @@ public final class JdbcStorageBackend implements StorageBackend {
         hikari.setMaximumPoolSize(config.databaseMaxPoolSize());
         hikari.setMinimumIdle(Math.min(2, config.databaseMaxPoolSize()));
         hikari.setAutoCommit(true);
+        hikari.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
         hikari.setConnectionTimeout(10_000);
         hikari.setValidationTimeout(5_000);
         hikari.setExceptionOverride(new SQLExceptionOverride() {

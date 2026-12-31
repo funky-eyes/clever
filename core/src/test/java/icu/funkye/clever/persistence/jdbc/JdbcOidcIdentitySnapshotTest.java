@@ -52,6 +52,7 @@ class JdbcOidcIdentitySnapshotTest {
     private static void exercise(String url, String username, String password, StandardDatabaseDialect dialect)
             throws Exception {
         var config = new HikariConfig();
+        config.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
         config.setJdbcUrl(url);
         config.setUsername(username);
         config.setPassword(password);
@@ -100,25 +101,23 @@ class JdbcOidcIdentitySnapshotTest {
 
             icu.funkye.clever.auth.PendingExternalTeamMemberRecord subjectInvite;
             try (Connection coherent = ds.getConnection()) {
-                coherent.setTransactionIsolation(
-                        dialect == StandardDatabaseDialect.H2
-                                ? Connection.TRANSACTION_SERIALIZABLE
-                                : Connection.TRANSACTION_REPEATABLE_READ);
                 coherent.setAutoCommit(false);
-                try (var statement = coherent.prepareStatement("SELECT id FROM clever_user WHERE id=?")) {
-                    statement.setString(1, user.id());
-                    try (var rows = statement.executeQuery()) {
-                        assertThat(rows.next()).isTrue();
-                    }
-                }
+                var priorGeneration = authLoader.load(coherent);
                 subjectInvite = store.addPendingExternalTeamMember(
                         team.id(), new PendingExternalMemberSeed(ISSUER, subject, null, "developer"));
-                var priorGeneration = authLoader.load(coherent);
+                var committed = authLoader.load(coherent);
                 assertThat(priorGeneration
                                 .oidcCandidates()
                                 .resolve(ISSUER, subject, null, false)
                                 .state())
                         .isEqualTo(JdbcOidcIdentitySnapshot.State.MAPPED);
+                assertThat(committed
+                                .oidcCandidates()
+                                .resolve(ISSUER, subject, null, false)
+                                .state())
+                        .isEqualTo(JdbcOidcIdentitySnapshot.State.PENDING_INVITATION);
+                assertThatThrownBy(() -> committed.authenticateOidcCandidate(ISSUER, subject, null, false))
+                        .isInstanceOf(AuthenticationException.class);
                 coherent.commit();
             }
             var subjectView = authLoader.load();

@@ -92,6 +92,7 @@ class LlmQuotaContractTest {
 
     private void contract(StandardDatabaseDialect dialect, String url, String user, String password) throws Exception {
         var cfg = new HikariConfig();
+        cfg.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
         cfg.setJdbcUrl(url);
         cfg.setUsername(user);
         cfg.setPassword(password);

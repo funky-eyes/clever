@@ -3,6 +3,7 @@
 from pathlib import Path
 import hashlib
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -84,6 +86,58 @@ class DualDistributionTest(unittest.TestCase):
                 text = guide.read_text(encoding="utf-8")
                 self.assertTrue("](../../COMPATIBILITY.md)" in text, str(guide))
                 self.assertNotIn("../../CONTEXTFORGE_V", text)
+
+    def test_jvm_download_guides_match_the_candidate_manifest(self):
+        pages = [*ROOT.glob("README*.md"), *(ROOT / "docs/guide").glob("*/README.md"),
+                 ROOT / "distribution/README.md", ROOT / "docs/jvm-ga.md", ROOT / "docs/releases/0.4.0.md"]
+        for page in pages:
+            with self.subTest(page=page.relative_to(ROOT)):
+                text = page.read_text(encoding="utf-8")
+                for name in ("clever-0.4.0-jvm-linux-amd64.tar.gz", "clever-core-0.4.0.jar",
+                             "jvm-candidate.txt", "jvm-checksums.sha256"):
+                    self.assertIn(name, text, str(page))
+                self.assertNotIn("jvm-build-provenance.json", text, str(page))
+
+    def test_missing_or_redirected_screenshots_block_packaging(self):
+        for kind in ("missing", "symlink", "symlink-directory"):
+            with self.subTest(kind=kind):
+                checkout = self.root / kind
+                image = checkout / "docs/guide/images/start-en.png"
+                image.parent.mkdir(parents=True)
+                if kind == "symlink":
+                    image.symlink_to(ROOT / "docs/guide/images/start-en.png")
+                if kind == "symlink-directory":
+                    image.parent.rmdir()
+                    image.parent.symlink_to(ROOT / "docs/guide/images", target_is_directory=True)
+                for item in ("distribution", "LICENSES"):
+                    (checkout / item).symlink_to(ROOT / item, target_is_directory=True)
+                with patch("package.ROOT", checkout), patch("package.GUIDE_FILES", ("docs/guide/images/start-en.png",)):
+                    with self.assertRaisesRegex(DistributionError, "missing or unsafe multilingual guide"):
+                        self.package("jvm", kind + "-out")
+
+    def test_illustrated_guides_are_complete_offline(self):
+        archive = self.package("jvm")
+        prefix = archive.name.removesuffix(".tar.gz") + "/"
+        with tarfile.open(archive, "r:gz") as tar:
+            members = {m.name.removeprefix(prefix) for m in tar if m.isfile()}
+            self.assertIn("docs/guide/en-US/console.md", members)
+            self.assertIn("docs/releases/0.4.0.md", members)
+            for language in ("en-US", "zh-CN", "ja-JP", "ko-KR", "zh-TW"):
+                base = f"docs/guide/{language}/"
+                self.assertIn(b"](console.md)", tar.extractfile(prefix + base + "README.md").read())
+                guide = tar.extractfile(prefix + base + "console.md").read().decode("utf-8")
+                images = re.findall(r"!\[.*?\]\(\.\./images/([\w-]+\.png)\)", guide)
+                english = language in ("en-US", "ja-JP", "ko-KR")
+                expected = {
+                    Path(path).name for path in members
+                    if path.startswith("docs/guide/images/") and path.endswith("-en.png") == english
+                }
+                self.assertIn("start-en.png" if english else "start.png", expected)
+                self.assertCountEqual(images, expected, language)
+                for name in images:
+                    path = "docs/guide/images/" + name
+                    self.assertIn(path, members)
+                    self.assertEqual(tar.extractfile(prefix + path).read(), (ROOT / path).read_bytes())
 
     def test_jvm_and_aot_are_distinct_reproducible_archives(self):
         for runtime in ("jvm", "aot"):

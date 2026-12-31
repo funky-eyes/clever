@@ -146,6 +146,7 @@ class JdbcResourcePromptContractTest {
 
     private static void exercise(String url, String user, String password, DatabaseDialect dialect) throws Exception {
         HikariConfig config = new HikariConfig();
+        config.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
         config.setJdbcUrl(url);
         if (user != null) config.setUsername(user);
         if (password != null) config.setPassword(password);
@@ -242,9 +243,9 @@ class JdbcResourcePromptContractTest {
                                 .map(LocalPromptRecord::id))
                         .containsExactly(lp1, lp2);
 
-                var firstSnapshot = snapshot(ds, dialect);
+                var firstSnapshot = snapshot(ds);
                 assertViewMatches(firstSnapshot, registry, local, prefix, gateway, base, prompt, r1, p1);
-                var mixed = listSnapshot(ds, dialect);
+                var mixed = listSnapshot(ds);
                 assertThat(mixed.supportsLocalOnlyResourceRead(base + "local-a"))
                         .isTrue();
                 assertThat(mixed.findLocalOnlyResourceByUri(base + "local-a"))
@@ -260,14 +261,14 @@ class JdbcResourcePromptContractTest {
                 // forces the durable lookup, regardless of visibility or display value.
                 updateText(ds, "clever_resource", "uri_hash", StableKeyHash.sha256(base + "local-a"), r2);
                 updateText(ds, "clever_prompt", "name_hash", StableKeyHash.sha256(prompt + "local-a"), p2);
-                var ambiguous = listSnapshot(ds, dialect);
+                var ambiguous = listSnapshot(ds);
                 assertThat(ambiguous.supportsLocalOnlyResourceRead(base + "local-a"))
                         .isFalse();
                 assertThat(ambiguous.supportsLocalOnlyPromptGet(prompt + "local-a"))
                         .isFalse();
                 updateText(ds, "clever_resource", "uri_hash", StableKeyHash.sha256(base + "b"), r2);
                 updateText(ds, "clever_prompt", "name_hash", StableKeyHash.sha256(prompt + "b"), p2);
-                assertThat(firstSnapshot.sameData(snapshot(ds, dialect))).isTrue();
+                assertThat(firstSnapshot.sameData(snapshot(ds))).isTrue();
                 String secondGateway = prefix + "-g2",
                         duplicateResource = prefix + "-r0",
                         duplicatePrompt = prefix + "-p0";
@@ -296,7 +297,7 @@ class JdbcResourcePromptContractTest {
                             List.of(),
                             List.of(resource(duplicateResource, secondGateway, base + "a", true, now)),
                             List.of(prompt(duplicatePrompt, secondGateway, prompt + "a", true, now)));
-                    var duplicated = snapshot(ds, dialect);
+                    var duplicated = snapshot(ds);
                     assertThat(registry.findResourcesByUri(base + "a", false))
                             .extracting(ResourceRecord::id)
                             .containsExactly(duplicateResource, r1);
@@ -310,7 +311,7 @@ class JdbcResourcePromptContractTest {
                     // Same stored hash but a different actual URI/name: only the Java-exact entry survives.
                     updateText(ds, "clever_resource", "uri", base + "collision", duplicateResource);
                     updateText(ds, "clever_prompt", "name", prompt + "collision", duplicatePrompt);
-                    var collided = snapshot(ds, dialect);
+                    var collided = snapshot(ds);
                     assertThat(collided.findResourcesByUri(base + "a", false))
                             .isEqualTo(registry.findResourcesByUri(base + "a", false));
                     assertThat(collided.findResourcesByUri(base + "a", false))
@@ -355,17 +356,37 @@ class JdbcResourcePromptContractTest {
                                 .tags()
                                 .size())
                         .isZero();
-                assertThat(firstSnapshot.sameData(snapshot(ds, dialect))).isTrue();
+                assertThat(firstSnapshot.sameData(snapshot(ds))).isTrue();
                 String deep = "{\"x\":".repeat(100) + "0" + "}".repeat(100);
                 updateText(ds, "clever_resource", "meta", deep, r1);
-                var deepSnapshot = snapshot(ds, dialect);
+                var deepSnapshot = snapshot(ds);
                 assertThat(deepSnapshot.sameData(deepSnapshot)).isFalse();
+                // A large descriptor prevents cache reuse, but stable storage must still refresh.
+                var large = new JdbcCompositeSnapshotLoader(
+                        ds,
+                        cipher,
+                        new JdbcToolDiscoverySnapshotData.Capabilities(true, false, false),
+                        false,
+                        null,
+                        null,
+                        true);
+                var published = large.load().resourcesAndPrompts();
+                assertThat(published.getResource(r1).orElseThrow().meta().toString())
+                        .isEqualTo(deep);
+                assertThat(published.sameData(published)).isFalse();
+                String wide = "[" + "0,".repeat(20_000) + "1]";
+                updateText(ds, "clever_resource", "meta", wide, r1);
+                assertThat(large.load()
+                                .resourcesAndPrompts()
+                                .getResource(r1)
+                                .orElseThrow()
+                                .meta()
+                                .size())
+                        .isEqualTo(20_001);
                 updateText(ds, "clever_resource", "meta", null, r1);
                 try (Connection c = ds.getConnection()) {
-                    c.setTransactionIsolation(
-                            dialect == StandardDatabaseDialect.H2
-                                    ? Connection.TRANSACTION_SERIALIZABLE
-                                    : Connection.TRANSACTION_REPEATABLE_READ);
+                    assertThatThrownBy(() -> JdbcResourcePromptSnapshot.load(c, false))
+                            .isInstanceOf(IllegalArgumentException.class);
                     c.setAutoCommit(false);
                     var withoutLocal = JdbcResourcePromptSnapshot.load(c, false);
                     assertThatThrownBy(() -> withoutLocal.listLocalResources(true))
@@ -375,7 +396,7 @@ class JdbcResourcePromptContractTest {
                 }
                 if (dialect == StandardDatabaseDialect.H2) {
                     try (Connection c = ds.getConnection()) {
-                        c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                        c.setTransactionIsolation(Connection.TRANSACTION_READ_UNCOMMITTED);
                         c.setAutoCommit(false);
                         assertThatThrownBy(() -> JdbcResourcePromptSnapshot.load(c, true))
                                 .isInstanceOf(IllegalArgumentException.class);
@@ -393,7 +414,7 @@ class JdbcResourcePromptContractTest {
                         .extracting(ResourceRecord::id)
                         .containsExactly(r1);
                 assertThat(registry.findPromptsByName(prompt + "a")).isEmpty();
-                var disabledSnapshot = snapshot(ds, dialect);
+                var disabledSnapshot = snapshot(ds);
                 assertViewMatches(disabledSnapshot, registry, local, prefix, gateway, base, prompt, r1, p1);
                 assertThat(firstSnapshot.sameData(disabledSnapshot)).isFalse();
                 setGatewayEnabled(ds, gateway, true);
@@ -414,15 +435,15 @@ class JdbcResourcePromptContractTest {
                 assertThat(local.findPromptByName(prompt + "local-different")).isEmpty();
                 assertThat(registry.getResource(r1)).isPresent();
                 assertThat(registry.getPrompt(p1)).isPresent();
-                var corruptSnapshot = snapshot(ds, dialect);
+                var corruptSnapshot = snapshot(ds);
                 assertViewMatches(corruptSnapshot, registry, local, prefix, gateway, base, prompt, r1, p1);
                 assertThat(firstSnapshot.sameData(corruptSnapshot)).isFalse();
                 String originalHash = StableKeyHash.sha256(base + "b");
                 updateText(ds, "clever_resource", "uri_hash", originalHash.toUpperCase(java.util.Locale.ROOT), r2);
-                assertThatThrownBy(() -> snapshot(ds, dialect))
+                assertThatThrownBy(() -> snapshot(ds))
                         .isInstanceOf(IllegalStateException.class)
                         .hasMessage("Noncanonical catalog hash");
-                var lists = listSnapshot(ds, dialect);
+                var lists = listSnapshot(ds);
                 assertThat(lists.supportsLocalOnlyResourceRead(base + "local-a"))
                         .isFalse();
                 assertThat(lists.listResources(true).stream()
@@ -449,7 +470,7 @@ class JdbcResourcePromptContractTest {
                         .isEqualTo(local.listPrompts(true).stream()
                                 .filter(v -> v.id().startsWith(prefix))
                                 .toList());
-                assertThat(lists.sameData(listSnapshot(ds, dialect))).isTrue();
+                assertThat(lists.sameData(listSnapshot(ds))).isTrue();
                 assertThat(lists.sameData(corruptSnapshot)).isFalse();
                 for (var lookup : List.<org.assertj.core.api.ThrowableAssert.ThrowingCallable>of(
                         () -> lists.getResource(r1),
@@ -465,7 +486,7 @@ class JdbcResourcePromptContractTest {
                             .hasMessage("Resource/Prompt snapshot lookup unavailable");
                 }
                 updateText(ds, "clever_resource", "uri_hash", originalHash, r2);
-                assertThat(lists.sameData(listSnapshot(ds, dialect))).isFalse();
+                assertThat(lists.sameData(listSnapshot(ds))).isFalse();
                 if (dialect == StandardDatabaseDialect.H2) {
                     // Simulate a legacy/externally corrupted database. Production schema has an FK;
                     // this fixture intentionally disables it to exercise existing read semantics.
@@ -489,7 +510,7 @@ class JdbcResourcePromptContractTest {
                             .containsExactly(r2);
                     assertThat(registry.findResourcesByUri(base + "b", false)).isEmpty();
                     assertThat(registry.getResource(r2)).isPresent();
-                    var orphanSnapshot = snapshot(ds, dialect);
+                    var orphanSnapshot = snapshot(ds);
                     assertViewMatches(orphanSnapshot, registry, local, prefix, gateway, base, prompt, r1, p1);
                     assertThat(orphanSnapshot.findResourcesByUri(base + "b", true))
                             .extracting(ResourceRecord::id)
@@ -516,12 +537,8 @@ class JdbcResourcePromptContractTest {
         }
     }
 
-    private static JdbcResourcePromptSnapshot snapshot(HikariDataSource ds, DatabaseDialect dialect) throws Exception {
+    private static JdbcResourcePromptSnapshot snapshot(HikariDataSource ds) throws Exception {
         try (Connection c = ds.getConnection()) {
-            c.setTransactionIsolation(
-                    dialect == StandardDatabaseDialect.H2
-                            ? Connection.TRANSACTION_SERIALIZABLE
-                            : Connection.TRANSACTION_REPEATABLE_READ);
             c.setAutoCommit(false);
             try {
                 var value = JdbcResourcePromptSnapshot.load(c, true);
@@ -534,13 +551,8 @@ class JdbcResourcePromptContractTest {
         }
     }
 
-    private static JdbcResourcePromptSnapshot listSnapshot(HikariDataSource ds, DatabaseDialect dialect)
-            throws Exception {
+    private static JdbcResourcePromptSnapshot listSnapshot(HikariDataSource ds) throws Exception {
         try (Connection c = ds.getConnection()) {
-            c.setTransactionIsolation(
-                    dialect == StandardDatabaseDialect.H2
-                            ? Connection.TRANSACTION_SERIALIZABLE
-                            : Connection.TRANSACTION_REPEATABLE_READ);
             c.setAutoCommit(false);
             try {
                 var result = JdbcResourcePromptSnapshot.loadLists(c, true);

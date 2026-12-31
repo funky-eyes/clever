@@ -91,7 +91,11 @@ public final class JdbcLlmCompositeSnapshotLoader {
         private boolean sameNonUserPolicy(Snapshot other) {
             return other != null
                     && authentication.sameDataExceptUsers(other.authentication)
-                    && routes.samePolicyData(other.routes)
+                    && sameRoutingConfiguration(other);
+        }
+
+        private boolean sameRoutingConfiguration(Snapshot other) {
+            return routes.samePolicyData(other.routes)
                     && prices.equals(other.prices)
                     && quotas.sameConfiguration(other.quotas)
                     && budgets.sameConfiguration(other.budgets)
@@ -261,34 +265,34 @@ public final class JdbcLlmCompositeSnapshotLoader {
     }
 
     public Snapshot load() throws Exception {
-        try (Connection connection = primary.getConnection()) {
-            connection.setReadOnly(true);
-            int isolation = "H2".equalsIgnoreCase(connection.getMetaData().getDatabaseProductName())
-                    ? Connection.TRANSACTION_SERIALIZABLE
-                    : Connection.TRANSACTION_REPEATABLE_READ;
-            connection.setTransactionIsolation(isolation);
-            if (connection.getTransactionIsolation() != isolation) {
-                throw new IllegalStateException("Consistent snapshot isolation required");
-            }
-            connection.setAutoCommit(false);
-            try {
-                var result = new Snapshot(
-                        authentication.load(connection),
-                        JdbcLlmRouteSnapshot.load(connection, registry),
-                        JdbcLlmUsageStore.loadPrices(connection),
-                        JdbcLlmQuotaSnapshot.load(connection),
-                        JdbcLlmBudgetSnapshot.load(connection),
-                        pluginRuntime ? JdbcPluginRuntimeStore.snapshot(connection) : null);
-                connection.commit();
-                return result;
-            } catch (Exception | Error failure) {
-                try {
-                    connection.rollback();
-                } catch (Exception rollback) {
-                    failure.addSuppressed(rollback);
-                }
-                throw failure;
-            }
-        }
+        // Time passing between scans is not a revocation. Requests still check their own clock.
+        long cutoff = authentication.expiryCutoff();
+        // Accounting counters and cooldowns can move continuously. Validate the permissions, credentials
+        // and policy configuration, then return the newer observation including its current counters.
+        return JdbcSnapshotRead.load(
+                primary,
+                connection -> read(connection, cutoff),
+                (previous, current) -> previous.authentication().sameDataExceptAddedSessions(current.authentication())
+                        && previous.sameRoutingConfiguration(current),
+                // Only publish sessions present in both scans. Counters and cooldowns can advance independently.
+                (previous, current) -> new Snapshot(
+                        previous.authentication(),
+                        current.routes(),
+                        current.prices(),
+                        current.quotas(),
+                        current.budgets(),
+                        current.pluginRuntime(),
+                        current.policyGeneration(),
+                        current.subjectGeneration()));
+    }
+
+    private Snapshot read(Connection connection, long cutoff) throws Exception {
+        return new Snapshot(
+                authentication.load(connection, cutoff),
+                JdbcLlmRouteSnapshot.load(connection, registry, cutoff),
+                JdbcLlmUsageStore.loadPrices(connection),
+                JdbcLlmQuotaSnapshot.load(connection),
+                JdbcLlmBudgetSnapshot.load(connection),
+                pluginRuntime ? JdbcPluginRuntimeStore.snapshot(connection) : null);
     }
 }

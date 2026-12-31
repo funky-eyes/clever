@@ -153,6 +153,7 @@ public class LlmRegistryContractTest {
 
     private void exercise(StandardDatabaseDialect dialect, String url, String user, String password) throws Exception {
         HikariConfig config = new HikariConfig();
+        config.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
         config.setJdbcUrl(url);
         config.setUsername(user);
         config.setPassword(password);

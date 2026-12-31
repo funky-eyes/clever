@@ -145,6 +145,7 @@ class HumanDelegationFenceCrossDatabaseTest {
 
     private static HikariDataSource pool(String url, String user, String password, long timeoutMillis) {
         var config = new HikariConfig();
+        config.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
         config.setJdbcUrl(url);
         config.setUsername(user);
         config.setPassword(password);

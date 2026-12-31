@@ -7,7 +7,7 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 import java.util.Objects;
 
-/** Builds authentication, catalog and enabled policy state from one primary consistent-read transaction. */
+/** Builds authentication, catalog and enabled policy state with verified reads from one primary connection. */
 public final class JdbcCompositeSnapshotLoader {
     public record Snapshot(
             JdbcAuthenticationSnapshotLoader.Snapshot authentication,
@@ -43,17 +43,21 @@ public final class JdbcCompositeSnapshotLoader {
 
         /** Conservative full-data equality used only by a background refresh. */
         public boolean sameData(Snapshot other) {
-            return other != null
+            return pluginPolicy != null
+                    && governancePolicy != null
+                    && governancePolicy.available()
+                    && other != null
                     && authentication.sameData(other.authentication)
-                    && catalog.sameData(other.catalog)
+                    && sameCatalogAndPolicies(other);
+        }
+
+        private boolean sameCatalogAndPolicies(Snapshot other) {
+            return catalog.sameData(other.catalog)
                     && (resourcesAndPrompts == null
                             ? other.resourcesAndPrompts == null
                             : resourcesAndPrompts.sameData(other.resourcesAndPrompts))
-                    && pluginPolicy != null
-                    && pluginPolicy.equals(other.pluginPolicy)
-                    && governancePolicy != null
-                    && governancePolicy.available()
-                    && governancePolicy.equals(other.governancePolicy);
+                    && Objects.equals(pluginPolicy, other.pluginPolicy)
+                    && Objects.equals(governancePolicy, other.governancePolicy);
         }
     }
 
@@ -217,57 +221,41 @@ public final class JdbcCompositeSnapshotLoader {
     }
 
     public Snapshot load() throws Exception {
-        try (Connection connection = primary.getConnection()) {
-            connection.setReadOnly(true);
-            // H2 repeatable read does not establish one snapshot across tables that are first
-            // accessed at different times. Its serializable mode supplies that stronger view.
-            int isolation = "H2".equalsIgnoreCase(connection.getMetaData().getDatabaseProductName())
-                    ? Connection.TRANSACTION_SERIALIZABLE
-                    : Connection.TRANSACTION_REPEATABLE_READ;
-            connection.setTransactionIsolation(isolation);
-            if (connection.getTransactionIsolation() != isolation) {
-                throw new IllegalStateException("Consistent snapshot isolation required");
-            }
-            connection.setAutoCommit(false);
-            try {
-                var catalogSnapshot = catalog.load(connection);
-                var authenticationSnapshot = authentication.load(connection);
-                if (workloadEnabled) {
-                    authenticationSnapshot =
-                            authenticationSnapshot.withWorkloads(JdbcWorkloadAuthenticationSnapshot.load(
-                                    connection, java.time.Instant.now().getEpochSecond()));
-                }
-                var pluginPolicy = pluginCapabilities == null
-                        ? null
-                        : JdbcPluginPolicySnapshotLoader.load(connection, pluginCapabilities);
-                pluginPolicy = JdbcResolvedToolPolicyLoader.resolve(connection, catalogSnapshot, pluginPolicy);
-                pluginPolicy = JdbcResolvedAgentPolicyLoader.resolve(connection, catalogSnapshot, pluginPolicy);
-                var governancePolicy = governanceCapabilities == null
-                        ? null
-                        : JdbcGovernanceSnapshotLoader.load(connection, governanceCapabilities);
-                var resourcesAndPrompts = includeResourcePromptSnapshot
-                        ? resourcePromptListsOnly
-                                ? JdbcResourcePromptSnapshot.loadLists(connection, localCatalogEnabled)
-                                : JdbcResourcePromptSnapshot.load(connection, localCatalogEnabled)
-                        : null;
-                Snapshot result = new Snapshot(
-                        authenticationSnapshot, catalogSnapshot, pluginPolicy, governancePolicy, resourcesAndPrompts);
-                connection.commit();
-                return result;
-            } catch (Exception | Error failure) {
-                icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcCompositeSnapshotLoader.java:243",
-                        failure);
-                try {
-                    connection.rollback();
-                } catch (Exception rollback) {
-                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcCompositeSnapshotLoader.java:249",
-                            rollback);
-                    failure.addSuppressed(rollback);
-                }
-                throw failure;
-            }
+        return loadWithClock(authentication::expiryCutoff);
+    }
+
+    Snapshot loadWithClock(java.util.function.LongSupplier clock) throws Exception {
+        // Time passing between scans is not a revocation. Requests still check their own clock.
+        long cutoff = clock.getAsLong();
+        // Publish only sessions verified by both scans. New logins do not invalidate other callers.
+        return JdbcSnapshotRead.load(
+                primary,
+                connection -> read(connection, cutoff),
+                (first, second) -> first.authentication.sameDataExceptAddedSessions(second.authentication)
+                        && first.sameCatalogAndPolicies(second),
+                (first, second) -> first);
+    }
+
+    private Snapshot read(Connection connection, long cutoff) throws Exception {
+        var catalogSnapshot = catalog.load(connection);
+        var authenticationSnapshot = authentication.load(connection, cutoff);
+        if (workloadEnabled) {
+            authenticationSnapshot =
+                    authenticationSnapshot.withWorkloads(JdbcWorkloadAuthenticationSnapshot.load(connection, cutoff));
         }
+        var pluginPolicy =
+                pluginCapabilities == null ? null : JdbcPluginPolicySnapshotLoader.load(connection, pluginCapabilities);
+        pluginPolicy = JdbcResolvedToolPolicyLoader.resolve(connection, catalogSnapshot, pluginPolicy);
+        pluginPolicy = JdbcResolvedAgentPolicyLoader.resolve(connection, catalogSnapshot, pluginPolicy);
+        var governancePolicy = governanceCapabilities == null
+                ? null
+                : JdbcGovernanceSnapshotLoader.load(connection, governanceCapabilities);
+        var resourcesAndPrompts = includeResourcePromptSnapshot
+                ? resourcePromptListsOnly
+                        ? JdbcResourcePromptSnapshot.loadLists(connection, localCatalogEnabled)
+                        : JdbcResourcePromptSnapshot.load(connection, localCatalogEnabled)
+                : null;
+        return new Snapshot(
+                authenticationSnapshot, catalogSnapshot, pluginPolicy, governancePolicy, resourcesAndPrompts);
     }
 }

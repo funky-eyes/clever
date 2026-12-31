@@ -27,7 +27,6 @@ final class JdbcLlmRoutingSignals {
             throws SQLException {
         var strategy = routes.getFirst().strategy();
         try (var c = db.getConnection()) {
-            c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
             c.setAutoCommit(false);
             try {
                 long now = strategy == LlmRegistry.RoutingStrategy.LEAST_COST ? 0 : JdbcLlmQuotaStore.now(c);

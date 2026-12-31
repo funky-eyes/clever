@@ -53,15 +53,34 @@ class JdbcGovernanceSnapshotLoaderTest {
         var store = new JdbcGatewayGovernanceStore(ds);
         try (Connection c = ds.getConnection()) {
             var caps = new JdbcGovernanceSnapshotLoader.Capabilities(true);
+            try (var sql = c.createStatement()) {
+                sql.execute("SET QUERY_STATISTICS TRUE");
+            }
             assertThatThrownBy(() -> JdbcGovernanceSnapshotLoader.load(c, caps))
                     .isInstanceOf(IllegalArgumentException.class);
-            c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+            try (Connection invalid = ds.getConnection()) {
+                invalid.setTransactionIsolation(Connection.TRANSACTION_READ_UNCOMMITTED);
+                invalid.setAutoCommit(false);
+                assertThatThrownBy(() -> JdbcGovernanceSnapshotLoader.load(invalid, caps))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
             c.setAutoCommit(false);
             assertThat(JdbcGovernanceSnapshotLoader.load(c, caps).globallyEmpty())
                     .isTrue();
             assertThat(JdbcGovernanceSnapshotLoader.load(c, new JdbcGovernanceSnapshotLoader.Capabilities(false))
                             .globallyEmpty())
                     .isFalse();
+            // A policy move between two statements must never manufacture a globally empty view.
+            try (var sql = c.createStatement();
+                    var rows = sql.executeQuery(
+                            """
+                            SELECT SUM(EXECUTION_COUNT) FROM INFORMATION_SCHEMA.QUERY_STATISTICS
+                            WHERE UPPER(SQL_STATEMENT) LIKE '%CLEVER_GATEWAY_%'
+                              AND UPPER(SQL_STATEMENT) NOT LIKE '%QUERY_STATISTICS%'
+                            """)) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getLong(1)).isEqualTo(1);
+            }
             c.commit();
 
             var header = store.saveHeaderPolicy(
@@ -69,10 +88,12 @@ class JdbcGovernanceSnapshotLoaderTest {
             var withHeader = JdbcGovernanceSnapshotLoader.load(c, caps);
             assertThat(withHeader.headerPoliciesPresent()).isTrue();
             assertThat(withHeader.globallyEmpty()).isFalse();
-            c.commit();
             store.deleteHeaderPolicy("Gw-A", header.version());
             store.saveCircuitBreakerPolicy(GatewayGovernanceStore.CircuitBreakerPolicy.defaults("Gw-B"), null);
             var withCircuit = JdbcGovernanceSnapshotLoader.load(c, caps);
+            assertThat(withHeader.headerPoliciesPresent()).isTrue();
+            assertThat(withHeader.circuitPoliciesPresent()).isFalse();
+            assertThat(withCircuit.headerPoliciesPresent()).isFalse();
             assertThat(withCircuit.circuitPoliciesPresent()).isTrue();
             assertThat(withCircuit.globallyEmpty()).isFalse();
             c.commit();

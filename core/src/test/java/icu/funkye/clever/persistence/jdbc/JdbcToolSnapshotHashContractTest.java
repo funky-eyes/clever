@@ -60,6 +60,7 @@ class JdbcToolSnapshotHashContractTest {
 
     private static void exercise(String url, String user, String password, DatabaseDialect dialect) throws Exception {
         HikariConfig config = new HikariConfig();
+        config.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
         config.setJdbcUrl(url);
         if (user != null) config.setUsername(user);
         if (password != null) config.setPassword(password);

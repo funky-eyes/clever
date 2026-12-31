@@ -1,88 +1,58 @@
 # Clever デプロイと利用ガイド
 
-登録済み LLM HTTP 経路と Realtime/FunASR WebSocket 接続では、検証済み JDBC プラグイン実行時ポリシーを、呼び出し元の認可とルーティングと同じバックグラウンドトランザクションのスナップショットから読み取ります。有効な HTTP フックは実行し、無効なフックは省略します。世代が変わった場合やスナップショットを利用できない場合は、フックや上流呼び出しを再実行せず要求を拒否します。独自の実行時ストアは従来の動作を維持し、有効な LLM キャッシュは要求時にデータベースへアクセスする場合があります。マウント済み透過経路の候補にも同じポリシーを使うため、スナップショットを利用できないと未知の経路が 503 を返す場合があります。 LLM HTTP ハンドラーの処理開始後にポリシーが変わった場合、ゲートウェイは結果不明の HTTP 409 と `retryable:false`、`x-should-retry:false` を返し、要求を再実行しません。未送信のストリームは中止します。クライアントは結果を不明として扱い、自動再試行しないでください。FunASR のハンドシェイクがアップグレードされる前にポリシー世代が変わった場合は HTTP 503 を返します。
+[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
 
-Tool または A2A プラグインのバインディングがある場合も、対応する MCP 一覧要求、サーバー検出、キャンセル通知はスナップショットを使用してグローバル MCP フックを実行できます。`tools/call` はデータベース経由に戻る場合があります。
+Clever はモデル、MCP サービス、エージェントを接続するセルフホスト型 AI ゲートウェイです。0.4.0 は Java 25 JVM 向けです。Native Image は別途リリースします。
 
-カタログ Tool のチームバインディングは、一貫したバックグラウンドトランザクション内でデータベースの規則に従い、最大 256 組のチームと Tool、および 20,000 件の一致するバインディングを事前解決します。上限内で未対応の Agent バインディングがない場合はスナップショットを使用できます。Tool バインディングがある Direct Proxy の動的呼び出しや上限超過などは従来のデータベース経路を使い、スナップショットにない対象は拒否します。
+## 最初のリクエストを送る
 
-Agent の `on_error: fail` と `ignore` のバインディングも同じトランザクションで事前解決でき、上限はチームと Agent の 256 組および一致するバインディング 20,000 件です。`on_error: disable` は失敗後の永続的な無効化を要するため、データベース経路を使います。
+1. [モデルを設定し、応答したプロバイダーを確認する](console.md#models)
+2. [MCP サービスを登録し、クライアントから見えるツールを確認する](console.md#mcp)
+3. [OpenAPI の操作をプレビューし、読み取り専用ツールを実行する](console.md#openapi)
 
-Gateway/Tool スナップショットの実験的なシャドーモードは既定で無効で、MCP リクエストのデータベース照会は減りません。設定と制限は[説明](../../snapshot-shadow.md)を参照してください。
+[画面で見る操作ガイド](console.md) · [0.4.0 への移行](../../releases/0.4.0.md)
 
-本番 MCP スナップショットはシャドーモードとは別です。全体で無効化したプラグインを再度有効にしても、スナップショットを使うリクエストには更新または期限切れまで無効状態が見える場合があります。通常の最大有効期間は既定で 5 秒で、`CLEVER_SNAPSHOT_MAX_STALENESS_MS` で変更できます。データベースが新しいスナップショットを提供できない場合、本番 MCP は最後に取得できたスナップショットを既定で最大 1 時間使用できます。この上限は `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` で変更でき、その間は権限の取り消しが反映されない場合があります。データベースプロキシや複製の遅延は別途検証してください。
-
-MCP、LLM、ファイル、ジョブ、動画、ガバナンス、シャドーの各スナップショットの既定の更新間隔は 5 秒です。`CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` で変更できます。スケジューラーは現在のスナップショットが期限切れになる前に、次の世代の読み込み時間を確保します。
-
-ユーザーが委任した API Token を使うと、プログラムはそのユーザーが許可した範囲でモデルを呼び出せます。たとえば、チームのスクリプトは、メンバーがログインし続けなくても、そのメンバーが発行したトークンを使えます。メンバーが呼び出し権限を失うと、ゲートウェイは変更を検知した時点でそのトークンを拒否します。
-
-スナップショットが有効な場合、対象の MCP 要求では `CLEVER_MCP_AUTHORIZATION_MODE=memory` が既定です。各レプリカは検証済みのスナップショットで委任された API Token、所有者、チーム所属とロールを確認します。権限の取り消しは、変更を含む更新が各レプリカで成功した時点で反映されます。データベース障害時には反映が遅れることがあります。従来の都度検証を使うには `CLEVER_MCP_AUTHORIZATION_MODE=database` を設定してください。`memory` を明示する場合は起動時にスナップショットを利用できる必要があります。
-
-LLM データプレーンでは、ユーザーが委任した API Token とそれに紐づく OIDC 呼び出しに、既定で[スナップショット認可](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode)を使用します。管理 API、直接の A2A 呼び出し、従来の MCP 経路、および `database` モードのデータプレーンでは、毎回データベースでトークン、アカウント状態、チーム所属、ロール権限を検証します。直接照会が必要なときに認可ストアを利用できなければ、上流へ送信せず HTTP 503 を返します。送信済みのリクエストは取り消せません。Bootstrap 主体の API Token には引き続き bootstrap 信頼アンカーの設定が必要です。
-
-ローカルの `prompts/get` と `resources/read` は、ローカルハッシュが正規形式で一意で、認証とポリシーが対応していればスナップショットを使用できます。フェデレーション行がある場合は、全フェデレーションハッシュの正規形式に加え、Resource 読み取りではインストール済みプラグインが全体無効であること、完全に検証された対象ハッシュとの不一致も必要です。曖昧な要求や未対応の要求は従来のデータベース経路を使います。
-
-
-条件を満たすローカル要求では、対応付け済みで有効かつ一致する保留中の招待がない OIDC ユーザーは、認証、認可、リソースとプラグインポリシーに同じスナップショットを使えます。初回プロビジョニングと招待の受理はデータベース経路を使います。OIDC 署名鍵の探索や更新では ID プロバイダーに接続する場合があります。
-
-完全に検証された拡張通知は、`Mcp-Method` ヘッダーがないか拡張ヘッダーを使用し、プラグインが未導入または全体で無効で、認証とポリシーが対応し、Direct Proxy が選択されていない場合に認証スナップショットを使えます。その他の通知は従来の経路を使い、`notifications/initialized` は引き続き未対応です。 HTTP の前処理・後処理フックが未導入の場合、対応する通知はグローバル MCP プラグインが有効でも検証済みの本番スナップショットを使え、選択した世代で MCP 前処理フックを実行します。プラグインチェーン全体の実行前後に世代と呼び出し元を確認し、個々のフック間では確認しません。世代変更または権限取り消しを検知した場合は要求を拒否し、フックを再実行しません。
-
-条件を満たすローカル Prompt/Resource の読み取りでは、有効な HTTP、MCP、取得フックに同じスナップショットを使います。フック中に世代の変更を検知すると、フックを再実行せず要求を拒否します。プラグイン自体の外部アクセスはこの保証の対象外です。検証済み拡張通知には別の条件があり、他の経路では同期的なデータベースアクセスが残ります。
-
-条件を満たすルートと Virtual Server のカタログ Tool `tools/list`、`tools/call` は、検証済みで対応付け済みの OIDC ユーザーも含め、呼び出し元と HTTP プラグインポリシーの同一世代を使います。Tool 処理開始後に世代が変わると、対応する要求 ID と `outcome: unknown`、`retryable: false` を含む MCP エラーを返すため、自動再送しないでください。未対応のポリシーは HTTP と業務処理の両方で従来のデータベース経路を使います。OIDC の初回作成、招待処理と Task の永続化も既存の経路を使います。
-
-本番 MCP スナップショットを使う gRPC Tool の一覧取得と呼び出しでは、サービスの登録情報と Reflection の結果をメモリから参照します。gRPC 管理 API、Tool のプレビュー、従来の MCP gRPC 経路はリクエスト時にデータベースを参照します。稼働中のインスタンスでは、条件を満たす A2A の直接呼び出しにも同じ障害時の利用期限が適用され、送信前に現在のスナップショットで呼び出し元と Agent を再確認します。スナップショットが存在しないか期限切れの場合は HTTP 503 を返します。従来の A2A 経路とプロセスの起動にはデータベース接続が必要です。[データベース障害時の経路別動作](../../CONFIGURATION.md#database-outage-behavior-by-route)
-
-Gateway のサーキットブレーカーポリシーは永続化され、バックグラウンドで更新されます。状態と半開時の試行はレプリカごとに独立し、状態照会とリセットは管理要求を処理したレプリカにのみ適用されます。ポリシー未設定時は制限されません。変更はスナップショット更新後に反映され、スナップショットを利用できない場合や期限切れの場合は要求を拒否します。
-
-任意の Tool サーキットブレーカープラグインも、移動ウィンドウと半開時の試行をレプリカごとに管理します。レプリカを再起動するとローカル状態はリセットされます。
-
-MCP と Tool のレート制限は設定するまで無効です。各レプリカは独立した Bucket4j トークンバケットを使い、再起動時にリセットされます。レプリカ数が増えると全体の許容量も増える場合があります。Tool バインディングは `backend: memory` と `algorithm: token_bucket` のみをサポートし、既存の `fixed_window` と `sliding_window` は明示的な設定変更が必要です。
-
-MCP の `requests` は `window` ごとに補充されるトークン数とバケット容量の両方を表します。アイドル後には最大その数の要求を一度に受け付けます。これは厳密な移動ウィンドウやレプリカ間の共有クォータではありません。
-
-任意の MCP データプレーン監査は有界メモリーキューからバックグラウンドで保存し、直接 A2A 監査は別途有効です。キューの既定値は 10,000 件（`CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY`）で、満杯時は新規記録を破棄します。書き込み失敗後は既定で最大 3 回再試行し（`CLEVER_DATA_PLANE_AUDIT_MAX_RETRIES`）、間隔は 1 秒（`CLEVER_DATA_PLANE_AUDIT_RETRY_INTERVAL_MS`、ミリ秒単位）です。再試行には同じ記録 ID を使い、回数を使い切ると破棄します。終了時は限られた時間内で排出を試みますが、クラッシュや強制終了で記録が失われる場合があります。`clever_audit_data_plane_dropped_total` と `clever_audit_writes_failed_total` を監視してください。損失ゼロは保証されません。
-
-直接 A2A 呼び出しの監査は MCP 監査スイッチとは無関係に有効で、同じキューを使います。
+> **0.4.0 の既定の課金モード `memory` では、LLM リクエストを受けるゲートウェイは 1 台に限定します。複数台で同時に処理し予算を共有する場合は、全台で `CLEVER_LLM_ACCOUNTING_MODE=database` を設定し、起動前に古い `local` 設定を削除してください。**
 
 ## 設定ファイル
 
 `conf/clever.properties.example` を `conf/clever.properties` にコピーし、`clever.jwt.secret`、`clever.bootstrap.admin.username`、`clever.bootstrap.admin.password` などを設定します。JAR を直接実行する場合は作業ディレクトリの `clever.properties` を使用できます。`CLEVER_CONFIG_FILE` で別のファイルを指定できます。`CLEVER_JWT_SECRET` などの環境変数はファイル設定より優先され、最後に組み込み既定値が適用されます。秘密情報を含むファイルの権限を保護してください。従来の `conf/clever.env` も利用できます。
 
-
 初期管理者パスワードはアカウントの初回作成時にのみ使用され、設定変更では既存アカウントのパスワードは更新されません。有効な対話セッションから `POST /users/me/change-password` で変更すると、既存セッションは失効します。起動設定の変更後は再起動してください。
-[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
-
-Clever は Java/GraalVM のデータプレーンと JDBC 永続化コントロールプレーンを備えた MCP ゲートウェイです。JVM 版と AOT（Native Image）版は、共通のディレクトリ構成と運用スクリプトを使用します。
 
 ## 配布パッケージの選択
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.42-jvm.tar.gz` | 互換性のある Java 25 ランタイムが必要です（ビルド検証には GraalVM JDK 25 を使用）。JDK は同梱されません。 |
+| JVM | `clever-0.4.0-jvm-linux-amd64.tar.gz` | 互換性のある Java 25 ランタイムが必要です（ビルド検証には GraalVM JDK 25 を使用）。JDK は同梱されません。 |
 | AOT | `clever-<version>-aot-linux-amd64.tar.gz` | Java を必要としない Linux amd64 向けネイティブ実行ファイルです。互換性のあるシステムライブラリと、独立した Native Image リリース検証が必要です。 |
 
 `main` のソースから作成する JVM パッケージは `clever-<version>-jvm-linux-amd64-worktree.tar.gz` です。`main` のパッケージングツールで作成する、バージョンを固定した Linux amd64 JVM 候補のファイル名は `clever-<version>-jvm-linux-amd64.tar.gz` です。[ソースからのパッケージ作成](../../../distribution/README.md#build-an-installation-archive-with-maven)
 
 JVM パッケージには PostgreSQL と開発用 H2 が含まれ、MySQL には別途入手した Connector/J を `libs/` に配置します。Native は PostgreSQL のみをサポートします。Connector/J のネイティブ実行ファイルへの再配布権が未確認であり、H2 も PostgreSQL 限定の配布対象外だからです。これは配布方針であり、GraalVM の制限ではありません。両インストーラーの PostgreSQL・セキュリティ既定値と設定ファイル／環境変数の優先順位は同じです。Native 実行ファイルを直接起動する場合は PostgreSQL を明示的に設定してください。
 
-> 0.3.42 の GitHub Release は `lib/clever-core.jar` を含む JVM パッケージを提供します。パッケージにはプロジェクトの `LICENSE` と `NOTICE` が含まれます。Native Image には独立したリリース検証があります。 [0.3.42](https://github.com/funky-eyes/clever/releases/tag/0.3.42)
+> 0.4.0 JVM パッケージには `lib/clever-core.jar`、`LICENSE`、`NOTICE` が含まれます。Native Image は別途リリースされます。
 
 <a id="展開と起動"></a>
 
 ## ダウンロードと展開
 
-リリースページから `clever-0.3.42-jvm.tar.gz`、`jvm-checksums.sha256`、`jvm-build-provenance.json` を同じディレクトリにダウンロードし、検証してから展開します。
+0.4.0 の公開後、[GitHub Releases](https://github.com/funky-eyes/clever/releases) の 0.4.0 から次の 4 ファイルを同じディレクトリに保存します。公開前の検証には、同一の検証済み 0.4.0 候補のファイルを使用します。
+
+- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-core-0.4.0.jar`
+- `jvm-candidate.txt`
+- `jvm-checksums.sha256`
 
 ```bash
 sha256sum -c jvm-checksums.sha256
 ```
 
-macOS では `shasum -a 256 -c jvm-checksums.sha256` を使います。両方の検証に成功したら展開します。
+3 件のチェックサムが一致し、`jvm-candidate.txt` のバージョン、コミット、ソースツリーが正しいことを確認してから展開します。
 
 ```sh
-tar -xzf clever-0.3.42-jvm.tar.gz
-cd clever-0.3.42-jvm
+tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
+cd clever-0.4.0-jvm-linux-amd64
 ```
 
 ## 安全な設定
@@ -167,6 +137,41 @@ Direct Proxy の `tools/call` では Tool 実行前プラグインを適用し�
 https://your-clever-host.example/console/
 ```
 
+<a id="llm-start"></a>
+
+## LLM ゲートウェイの設定
+
+AISIX OSS から移行する前に、プロバイダーごとに [LLM の動作比較](../../llm-aisix-matrix/README.md)と[その後の変更](../../llm-aisix-matrix/evidence.md)を確認してください。1 分あたりのリクエスト数と同時実行数は、ゲートウェイのレプリカごとに制限されます。データベース集計モードでは、1 分あたりおよび 1 日あたりのトークン予約枠を共有できます。
+
+1. この例ではゲートウェイを 1 台起動します。プラットフォーム管理者として `/console/` にサインインし、**LLM gateway → Platform catalog** を開きます。
+2. **Providers** に上流 URL と認証情報を登録します。**Model aliases** で `support-chat` を作成し、プロバイダーと上流モデル ID を指定します。チーム単位で利用する場合は **Manage team access** でモデルを付与します。キーを保存済みの上流 URL を変更するときは、同時にキーを置き換えるか消去します。
+3. **Platform catalog → Caller tokens** でトークンを作成して `support-chat` を許可します。一度だけ表示される値をシークレット管理ツールに保存します。モデルを選択しない場合はどのモデルも利用できません。ローテーションは、新規発行、クライアントの切り替え、旧トークンの失効の順で行います。 **Granted models** ではモデルの許可を変更し、同じトークンを一時停止・再開できます。再開後も元のトークン値を使用でき、使用量とクォータは同じ呼び出し元 ID に紐づきます。
+4. **Quotas** でモデルまたは呼び出し元トークン ID を指定し、RPM、同時実行数、TPM、UTC 日別トークン数を正の整数で設定します。空欄は制限解除です。**Usage** ではモデルと呼び出し元で絞り込めます。プラットフォームカタログにはグローバルの `llm.manage` が必要です。チームの読み取りには `llm.read`、変更には `llm.manage`、トークン管理には権限を持つ管理セッションが必要です。
+
+OpenAI Python SDK をインストールし、`CLEVER_BASE_URL` にゲートウェイのルート URL、`CLEVER_CALLER_TOKEN` にトークンを設定します。
+
+この例では `support-chat` に 2 回の Chat リクエストを送信します。最初のリクエストの `x-clever-request-id` を表示してから、ストリーミング用のリクエストを別途送信します。
+
+```python
+import os
+from openai import OpenAI
+
+with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
+            api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
+    print([m.id for m in client.models.list().data])
+    chat = {"model": "support-chat", "messages": [{"role": "user", "content": "Hello"}]}
+    response = client.chat.completions.with_raw_response.create(**chat)
+    print("x-clever-request-id", response.headers["x-clever-request-id"])
+    print(response.parse().choices[0].message.content)
+    with client.chat.completions.create(**chat, stream=True,
+            stream_options={"include_usage": True}) as stream:
+        for chunk in stream:
+            if chunk.choices:
+                print(chunk.choices[0].delta.content or "", end="")
+            elif chunk.usage:
+                print(chunk.usage.total_tokens)
+```
+
 ## MCP バックエンドの登録
 
 認証後、コンソールまたは管理 API から到達可能な MCP バックエンドを登録します。バックエンドによっては別途 OAuth 認可が必要です。検出とアクセスには RBAC、可視性、OAuth、およびアウトバウンドのネットワーク制限が適用されます。
@@ -243,7 +248,6 @@ ID 管理と API トークン管理の応答（認証失敗を含む）には `C
 
 **チーム検索：**`GET /teams?search_query=engineering` は、呼び出し元に閲覧権限のあるチームだけを対象とし、名前と説明文の大文字・小文字を区別しない部分一致検索を行います（最大 500 文字）。検索語が未指定または空白なら従来の一覧を返し、重複パラメーター・制御文字・超過長は HTTP 400 となります。権限のないチームは検索でも公開されません。上流の `slug`、カーソル、`skip`/`limit` のページングには未対応のため、ContextForge と**部分的に**一致する機能です。
 
-
 ユーザー一覧ではローカル対話型セッションから通常のグローバル `platform_viewer` ロールを追加できます。既存ロールの置換ではなく、現在の API ではグローバルロールの一覧表示や取り消しはできません。最終的な認可はサーバー側で行います。
 
 ## 監査ログ
@@ -294,41 +298,53 @@ systemd/Docker ではフォアグラウンドの `run` を推奨します。手�
 - HTTP/3 の失敗：証明書、ホスト名の検証、UDP ポートを確認します。
 - 起動ロックやシンボリックリンクの警告：実行状態と実ディレクトリを確認し、有効なロックを無断で削除しないでください。
 
-## 関連技術資料
+## スナップショット、プラグイン、レート制限の詳細設定
 
-- [Clever distribution](../../../distribution/README.md)
-- [JVM release gate](../../jvm-ga.md)
-- [JVM/AOT release candidate](../../release-candidate.md)
-- [ContextForge との互換範囲](../../COMPATIBILITY.md)
+登録済み LLM HTTP 経路と Realtime/FunASR WebSocket 接続では、検証済み JDBC プラグイン実行時ポリシーを、呼び出し元の認可とルーティングと同じバックグラウンドトランザクションのスナップショットから読み取ります。有効な HTTP フックは実行し、無効なフックは省略します。世代が変わった場合やスナップショットを利用できない場合は、フックや上流呼び出しを再実行せず要求を拒否します。独自の実行時ストアは従来の動作を維持し、有効な LLM キャッシュは要求時にデータベースへアクセスする場合があります。マウント済み透過経路の候補にも同じポリシーを使うため、スナップショットを利用できないと未知の経路が 503 を返す場合があります。 LLM HTTP ハンドラーの処理開始後にポリシーが変わった場合、ゲートウェイは結果不明の HTTP 409 と `retryable:false`、`x-should-retry:false` を返し、要求を再実行しません。未送信のストリームは中止します。クライアントは結果を不明として扱い、自動再試行しないでください。FunASR のハンドシェイクがアップグレードされる前にポリシー世代が変わった場合は HTTP 503 を返します。
 
-## LLM ゲートウェイの設定
+Tool または A2A プラグインのバインディングがある場合も、対応する MCP 一覧要求、サーバー検出、キャンセル通知はスナップショットを使用してグローバル MCP フックを実行できます。`tools/call` はデータベース経由に戻る場合があります。
 
-AISIX OSS から移行する前に、プロバイダーごとに [LLM の動作比較](../../llm-aisix-matrix/README.md)と[その後の変更](../../llm-aisix-matrix/evidence.md)を確認してください。1 分あたりのリクエスト数と同時実行数は、ゲートウェイのレプリカごとに制限されます。データベース集計モードでは、1 分あたりおよび 1 日あたりのトークン予約枠を共有できます。
+カタログ Tool のチームバインディングは、一貫したバックグラウンドトランザクション内でデータベースの規則に従い、最大 256 組のチームと Tool、および 20,000 件の一致するバインディングを事前解決します。上限内で未対応の Agent バインディングがない場合はスナップショットを使用できます。Tool バインディングがある Direct Proxy の動的呼び出しや上限超過などは従来のデータベース経路を使い、スナップショットにない対象は拒否します。
 
-1. 両レプリカに共通のプライマリ DB、JWT 署名鍵、暗号鍵を設定します。プラットフォーム管理者として `/console/` にサインインし、**LLM gateway → Platform catalog** を開きます。
-2. **Providers** に上流 URL と認証情報を登録します。**Model aliases** で `chat` を作成し、プロバイダーと上流モデル ID を指定します。チーム単位で利用する場合は **Manage team access** でモデルを付与します。キーを保存済みの上流 URL を変更するときは、同時にキーを置き換えるか消去します。
-3. **Platform catalog → Caller tokens** でトークンを作成して `chat` を許可します。一度だけ表示される値をシークレット管理ツールに保存します。モデルを選択しない場合はどのモデルも利用できません。ローテーションは、新規発行、クライアントの切り替え、旧トークンの失効の順で行います。 **Granted models** ではモデルの許可を変更し、同じトークンを一時停止・再開できます。再開後も元のトークン値を使用でき、使用量とクォータは同じ呼び出し元 ID に紐づきます。
-4. **Quotas** でモデルまたは呼び出し元トークン ID を指定し、RPM、同時実行数、TPM、UTC 日別トークン数を正の整数で設定します。空欄は制限解除です。**Usage** ではモデルと呼び出し元で絞り込めます。プラットフォームカタログにはグローバルの `llm.manage` が必要です。チームの読み取りには `llm.read`、変更には `llm.manage`、トークン管理には権限を持つ管理セッションが必要です。
+Agent の `on_error: fail` と `ignore` のバインディングも同じトランザクションで事前解決でき、上限はチームと Agent の 256 組および一致するバインディング 20,000 件です。`on_error: disable` は失敗後の永続的な無効化を要するため、データベース経路を使います。
 
-OpenAI Python SDK をインストールし、`CLEVER_BASE_URL` にゲートウェイのルート URL、`CLEVER_CALLER_TOKEN` にトークンを設定します。
+Gateway/Tool スナップショットの実験的なシャドーモードは既定で無効で、MCP リクエストのデータベース照会は減りません。設定と制限は[説明](../../snapshot-shadow.md)を参照してください。
 
-```python
-import os
-from openai import OpenAI
+本番 MCP スナップショットはシャドーモードとは別です。全体で無効化したプラグインを再度有効にしても、スナップショットを使うリクエストには更新または期限切れまで無効状態が見える場合があります。通常の最大有効期間は既定で 5 秒で、`CLEVER_SNAPSHOT_MAX_STALENESS_MS` で変更できます。データベースが新しいスナップショットを提供できない場合、本番 MCP は最後に取得できたスナップショットを既定で最大 1 時間使用できます。この上限は `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` で変更でき、その間は権限の取り消しが反映されない場合があります。データベースプロキシや複製の遅延は別途検証してください。
 
-with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
-            api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
-    print([m.id for m in client.models.list().data])
-    chat = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
-    print(client.chat.completions.create(**chat).choices[0].message.content)
-    with client.chat.completions.create(**chat, stream=True,
-            stream_options={"include_usage": True}) as stream:
-        for chunk in stream:
-            if chunk.choices:
-                print(chunk.choices[0].delta.content or "", end="")
-            elif chunk.usage:
-                print(chunk.usage.total_tokens)
-```
+MCP、LLM、ファイル、ジョブ、動画、ガバナンス、シャドーの各スナップショットの既定の更新間隔は 5 秒です。`CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` で変更できます。スケジューラーは現在のスナップショットが期限切れになる前に、次の世代の読み込み時間を確保します。
+
+ユーザーが委任した API Token を使うと、プログラムはそのユーザーが許可した範囲でモデルを呼び出せます。たとえば、チームのスクリプトは、メンバーがログインし続けなくても、そのメンバーが発行したトークンを使えます。メンバーが呼び出し権限を失うと、ゲートウェイは変更を検知した時点でそのトークンを拒否します。
+
+スナップショットが有効な場合、対象の MCP 要求では `CLEVER_MCP_AUTHORIZATION_MODE=memory` が既定です。各レプリカは検証済みのスナップショットで委任された API Token、所有者、チーム所属とロールを確認します。権限の取り消しは、変更を含む更新が各レプリカで成功した時点で反映されます。データベース障害時には反映が遅れることがあります。従来の都度検証を使うには `CLEVER_MCP_AUTHORIZATION_MODE=database` を設定してください。`memory` を明示する場合は起動時にスナップショットを利用できる必要があります。
+
+LLM データプレーンでは、ユーザーが委任した API Token とそれに紐づく OIDC 呼び出しに、既定で[スナップショット認可](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode)を使用します。管理 API、直接の A2A 呼び出し、従来の MCP 経路、および `database` モードのデータプレーンでは、毎回データベースでトークン、アカウント状態、チーム所属、ロール権限を検証します。直接照会が必要なときに認可ストアを利用できなければ、上流へ送信せず HTTP 503 を返します。送信済みのリクエストは取り消せません。Bootstrap 主体の API Token には引き続き bootstrap 信頼アンカーの設定が必要です。
+
+ローカルの `prompts/get` と `resources/read` は、ローカルハッシュが正規形式で一意で、認証とポリシーが対応していればスナップショットを使用できます。フェデレーション行がある場合は、全フェデレーションハッシュの正規形式に加え、Resource 読み取りではインストール済みプラグインが全体無効であること、完全に検証された対象ハッシュとの不一致も必要です。曖昧な要求や未対応の要求は従来のデータベース経路を使います。
+
+条件を満たすローカル要求では、対応付け済みで有効かつ一致する保留中の招待がない OIDC ユーザーは、認証、認可、リソースとプラグインポリシーに同じスナップショットを使えます。初回プロビジョニングと招待の受理はデータベース経路を使います。OIDC 署名鍵の探索や更新では ID プロバイダーに接続する場合があります。
+
+完全に検証された拡張通知は、`Mcp-Method` ヘッダーがないか拡張ヘッダーを使用し、プラグインが未導入または全体で無効で、認証とポリシーが対応し、Direct Proxy が選択されていない場合に認証スナップショットを使えます。その他の通知は従来の経路を使い、`notifications/initialized` は引き続き未対応です。 HTTP の前処理・後処理フックが未導入の場合、対応する通知はグローバル MCP プラグインが有効でも検証済みの本番スナップショットを使え、選択した世代で MCP 前処理フックを実行します。プラグインチェーン全体の実行前後に世代と呼び出し元を確認し、個々のフック間では確認しません。世代変更または権限取り消しを検知した場合は要求を拒否し、フックを再実行しません。
+
+条件を満たすローカル Prompt/Resource の読み取りでは、有効な HTTP、MCP、取得フックに同じスナップショットを使います。フック中に世代の変更を検知すると、フックを再実行せず要求を拒否します。プラグイン自体の外部アクセスはこの保証の対象外です。検証済み拡張通知には別の条件があり、他の経路では同期的なデータベースアクセスが残ります。
+
+条件を満たすルートと Virtual Server のカタログ Tool `tools/list`、`tools/call` は、検証済みで対応付け済みの OIDC ユーザーも含め、呼び出し元と HTTP プラグインポリシーの同一世代を使います。Tool 処理開始後に世代が変わると、対応する要求 ID と `outcome: unknown`、`retryable: false` を含む MCP エラーを返すため、自動再送しないでください。未対応のポリシーは HTTP と業務処理の両方で従来のデータベース経路を使います。OIDC の初回作成、招待処理と Task の永続化も既存の経路を使います。
+
+本番 MCP スナップショットを使う gRPC Tool の一覧取得と呼び出しでは、サービスの登録情報と Reflection の結果をメモリから参照します。gRPC 管理 API、Tool のプレビュー、従来の MCP gRPC 経路はリクエスト時にデータベースを参照します。稼働中のインスタンスでは、条件を満たす A2A の直接呼び出しにも同じ障害時の利用期限が適用され、送信前に現在のスナップショットで呼び出し元と Agent を再確認します。スナップショットが存在しないか期限切れの場合は HTTP 503 を返します。従来の A2A 経路とプロセスの起動にはデータベース接続が必要です。[データベース障害時の経路別動作](../../CONFIGURATION.md#database-outage-behavior-by-route)
+
+Gateway のサーキットブレーカーポリシーは永続化され、バックグラウンドで更新されます。状態と半開時の試行はレプリカごとに独立し、状態照会とリセットは管理要求を処理したレプリカにのみ適用されます。ポリシー未設定時は制限されません。変更はスナップショット更新後に反映され、スナップショットを利用できない場合や期限切れの場合は要求を拒否します。
+
+任意の Tool サーキットブレーカープラグインも、移動ウィンドウと半開時の試行をレプリカごとに管理します。レプリカを再起動するとローカル状態はリセットされます。
+
+MCP と Tool のレート制限は設定するまで無効です。各レプリカは独立した Bucket4j トークンバケットを使い、再起動時にリセットされます。レプリカ数が増えると全体の許容量も増える場合があります。Tool バインディングは `backend: memory` と `algorithm: token_bucket` のみをサポートし、既存の `fixed_window` と `sliding_window` は明示的な設定変更が必要です。
+
+MCP の `requests` は `window` ごとに補充されるトークン数とバケット容量の両方を表します。アイドル後には最大その数の要求を一度に受け付けます。これは厳密な移動ウィンドウやレプリカ間の共有クォータではありません。
+
+任意の MCP データプレーン監査は有界メモリーキューからバックグラウンドで保存し、直接 A2A 監査は別途有効です。キューの既定値は 10,000 件（`CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY`）で、満杯時は新規記録を破棄します。書き込み失敗後は既定で最大 3 回再試行し（`CLEVER_DATA_PLANE_AUDIT_MAX_RETRIES`）、間隔は 1 秒（`CLEVER_DATA_PLANE_AUDIT_RETRY_INTERVAL_MS`、ミリ秒単位）です。再試行には同じ記録 ID を使い、回数を使い切ると破棄します。終了時は限られた時間内で排出を試みますが、クラッシュや強制終了で記録が失われる場合があります。`clever_audit_data_plane_dropped_total` と `clever_audit_writes_failed_total` を監視してください。損失ゼロは保証されません。
+
+直接 A2A 呼び出しの監査は MCP 監査スイッチとは無関係に有効で、同じキューを使います。
+
+## LLM のエンドポイントとポリシー
 
 | エンドポイント・項目 | 対応範囲 |
 | --- | --- |
@@ -561,3 +577,10 @@ Codex が名前空間付きのツールを送信する場合は、Chat 経由の
 24 時間以内に SDK レスポンスの `x-clever-request-id` をルーティングの説明画面に貼り付けます。呼び出し元は自分の概要を確認できます。該当範囲の `llm.manage` 権限を持つ運用者は、選択先と試行のタイムラインを確認できます。[リクエストと試行の診断](../../llm-registry.md#request-and-attempt-diagnostics) 呼び出し元の説明は、各ノードで最近アクセスした最大 8,192 件のメモリービューを使います。他ノードや古いリクエストの最初の照会では、バックグラウンド読み取り中に説明が null になることがあります。再試行してください。データベース障害中は、そのノードに既にある説明だけを参照できます。
 
 **401** は期限と失効、**403** はチーム権限・モデル許可・有効状態を確認します。**409** は再読込、**429** はエラーコードを確認し `Retry-After` があれば従います。**502/504** はプロバイダーと期限、**503** は依存サービスと DB を確認します。SSE 開始後のエラーや `[DONE]` を伴わない終了は不完全な応答です。[API とリースの詳細](../../llm-registry.md)
+
+## 関連技術資料
+
+- [Clever distribution](../../../distribution/README.md)
+- [JVM release gate](../../jvm-ga.md)
+- [JVM/AOT release candidate](../../release-candidate.md)
+- [ContextForge との互換範囲](../../COMPATIBILITY.md)

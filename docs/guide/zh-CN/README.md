@@ -1,88 +1,58 @@
 # Clever 部署与使用指南
 
-已注册的 LLM HTTP 路由以及 Realtime/FunASR WebSocket 建连，在使用已验证的 JDBC 运行时策略时，从与调用方授权和路由相同的后台事务快照读取插件状态：启用的 HTTP 钩子正常执行，关闭的钩子跳过。代次变化或快照不可用时请求被拒绝，不会重放钩子或上游调用。自定义运行时存储保留原有行为；开启的 LLM 缓存仍可能在请求时访问数据库。挂载透传候选路径也使用该策略，因此快照不可用时未知路径可能返回 503。 如果 LLM HTTP handler 开始处理后策略发生变化，网关返回结果未知的 HTTP 409，包含 `retryable:false` 和 `x-should-retry:false`，不会重放请求；尚未发送的流式响应会中止。客户端应将结果视为不确定，不能自动重试。FunASR 握手尚未升级时若策略代次发生变化，返回 HTTP 503。
+[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
 
-实验性的 Gateway/Tool 快照影子模式默认关闭，仅用于后台读取，**不会减少 MCP 请求的数据库查询**。配置方法及限制见 [快照影子模式](../../snapshot-shadow.md)。
+Clever 是可自托管的 AI 网关，统一接入模型、MCP 服务与智能体。0.4.0 面向 Java 25 JVM，Native Image 单独发布。
 
-生产 MCP 快照与影子模式独立。插件全局关闭后重新启用时，使用快照的请求可能在刷新或快照到期前仍看到关闭状态；正常最大有效期为 5 秒，可通过 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 调整。数据库无法提供新鲜快照时，生产 MCP 可继续使用上一次成功的快照，默认最多一小时，可通过 `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` 调整。窗口内可能尚未看到撤权。数据库代理或复制延迟需要单独验证。
+## 完成第一次调用
 
-MCP、LLM、文件、任务、视频、治理和影子快照的默认刷新周期均为 5 秒，可通过 `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` 调整。调度器会在当前快照到期前为下一代快照预留加载时间。
+1. [接入模型，查明这次请求最终由哪个供应商处理](console.md#models)
+2. [注册 MCP 服务，确认客户端只能看到所选工具](console.md#mcp)
+3. [预览 OpenAPI 操作，调用只读工具](console.md#openapi)
 
-本地 `prompts/get` 和 `resources/read` 在本地哈希规范且唯一、认证及策略受支持时可使用快照。存在联邦记录时，还要求所有联邦哈希规范；对资源读取，还要求已安装插件全局关闭，且完整校验后的目标哈希与联邦记录不冲突；存在歧义或不支持的请求仍走现有数据库路径。
+[控制台图解](console.md) · [升级到 0.4.0](../../releases/0.4.0.md)
 
-
-对于符合条件的本地请求，已映射且启用、没有匹配待处理邀请的 OIDC 用户可使用同一快照进行认证、授权、资源读取和插件策略处理。首次开通及邀请兑换仍走数据库路径。OIDC 签名密钥发现或刷新仍可能访问身份提供方。
-
-完整校验通过、没有 `Mcp-Method` 请求头或使用扩展请求头的扩展通知，在插件未安装或全局关闭、认证和策略受支持且未选择 Direct Proxy 时可使用认证快照。其他通知保持现有路径；`notifications/initialized` 仍不受支持。 未安装 HTTP 前置或后置钩子时，受支持的通知也可以在全局 MCP 插件启用时使用已验证的生产快照，并按所选代次执行 MCP 前置钩子。在整个插件链执行前后检查代次和调用方，不在各个钩子之间检查；观察到代次变化或撤权时拒绝请求，不会重放钩子。
-
-用户委托的 API Token 让程序在用户授予的范围内调用模型。例如，团队脚本可以使用成员创建的令牌，无需该成员保持登录。如果这名成员失去调用权限，网关在观察到变更后会拒绝该令牌。
-
-启用快照时，符合条件的 MCP 请求默认使用 `CLEVER_MCP_AUTHORIZATION_MODE=memory`。每个实例用自己的已验证快照校验用户委托的 API Token、账号、团队成员关系和角色。各实例成功刷新到包含变更的快照后撤权生效，数据库故障期间可能延迟。需要沿用实时校验时，设置 `CLEVER_MCP_AUTHORIZATION_MODE=database`。显式选择 `memory` 时，启动必须能启用受支持的快照。
-
-LLM 数据面默认使用[快照鉴权](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode)，适用于用户委托的 API Token 和映射到此类令牌的 OIDC 调用方。对于管理接口、直接 A2A 调用、传统 MCP 路径和使用 `database` 模式的数据面，网关每次都会实时校验数据库中的令牌、账号状态、团队成员关系和角色授权。需要实时校验时，若授权存储不可用，网关会在派发前返回 HTTP 503。已发送的请求无法撤回。Bootstrap 身份的 API Token 仍须配置有效的 bootstrap 信任锚。
-
-符合条件的本地 Prompt/Resource 读取在插件启用时也使用同一快照执行 HTTP、MCP 和资源或 Prompt 钩子。钩子执行期间观察到快照代次变化会拒绝请求，不重放钩子；插件自身的外部访问不受此保证。已校验扩展通知仍有单独的快照条件，其他路径仍可能同步访问数据库。
-
-符合条件的根路径和虚拟服务器目录 Tool `tools/list`、`tools/call` 使用同一代调用者和 HTTP 插件策略，包括已验证且已映射的 OIDC 用户。Tool 处理开始后若代际变化，关联请求 ID 的 MCP 错误包含 `outcome: unknown` 和 `retryable: false`，客户端不要自动重发。不支持的策略固定走完整数据库路径。OIDC 首次建号、邀请兑现和 Task 持久化保留既有数据库路径。
-
-走生产 MCP 快照的 gRPC Tool 列表和调用从内存读取服务注册与 Reflection 结果。gRPC 管理接口、工具预览和旧版 MCP 的 gRPC 路径仍在请求时查库。满足条件的直连 A2A 在已运行实例上享有同样的断库续用时限，派发前会对照当前快照重新检查调用者和 Agent。快照缺失或过期时返回 HTTP 503。旧版 A2A 路径和进程启动仍需要数据库连接。[各路径的断库行为](../../CONFIGURATION.md#database-outage-behavior-by-route)
-
-存在 Tool 或 A2A 插件绑定时，受支持的 MCP 列表、服务发现和取消通知仍可使用快照并执行全局 MCP 钩子；`tools/call` 仍可能回退到数据库路径。
-
-目录 Tool 的团队绑定在后台一致性事务中按数据库规则预解析；最多预计算 256 个团队与 Tool 组合和 20,000 条匹配绑定，且没有不受支持的 Agent 绑定时，调用可使用快照。有 Tool 绑定的 Direct Proxy 动态调用、超限及其他不支持的情形仍使用数据库路径；快照未涵盖的目标会被拒绝。
-
-Agent 插件的 `on_error: fail` 和 `ignore` 绑定也可在同一事务中预解析，分别最多覆盖 256 个团队与 Agent 组合及 20,000 条匹配绑定。`on_error: disable` 要求失败后持久禁用，仍使用数据库路径。
-
-Gateway 熔断策略持久化并由后台刷新；熔断状态和半开探测由各副本独立维护，状态查询和重置只作用于处理该管理请求的副本。未配置熔断策略时不限制请求。策略变更在快照刷新后生效；策略快照不可用或过期时拒绝请求。
-
-可选的 Tool 熔断插件也由各副本分别维护滚动窗口和半开探测；副本重启后本地状态重置。
-
-MCP 和 Tool 限流默认关闭，只有配置后才生效。每个副本使用 Bucket4j 令牌桶独立计数，重启后重置；副本增多时总放行量可能随之增加。Tool 绑定只支持 `backend: memory` 和 `algorithm: token_bucket`；原 `fixed_window`、`sliding_window` 配置必须改为令牌桶配置，不会自动转换。
-
-MCP 的 `requests` 指每个 `window` 补充的令牌数，桶容量也是 `requests`；空闲后可一次放行至多该数量。它不是精确滑动窗口，也不是副本间共享的配额。
-
-可选的 MCP 数据面审计使用有界内存队列后台写入；直接 A2A 审计独立启用。队列默认 10,000 条（`CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY`），满时丢弃新记录。写入失败后默认额外重试最多 3 次（`CLEVER_DATA_PLANE_AUDIT_MAX_RETRIES`），每次间隔 1 秒（`CLEVER_DATA_PLANE_AUDIT_RETRY_INTERVAL_MS`，单位毫秒），耗尽后丢弃；重试使用同一记录 ID。关闭时在有限时间内尽力排空，崩溃或强制终止可能丢失记录。请监控 `clever_audit_data_plane_dropped_total` 和 `clever_audit_writes_failed_total`；此机制不保证零丢失。
-
-直接 A2A 调用审计不受 MCP 审计开关影响，始终使用同一队列异步写入。
+> **0.4.0 默认使用 `memory` 记账，只能有一个网关接收 LLM 流量。多活共享预算时，请在每个实例设置 `CLEVER_LLM_ACCOUNTING_MODE=database`。启动前移除旧的 `local` 配置。**
 
 ## 配置文件
 
 将 `conf/clever.properties.example` 复制为 `conf/clever.properties`，配置 `clever.jwt.secret`、`clever.bootstrap.admin.username` 和 `clever.bootstrap.admin.password` 等值。直接运行 JAR 时可在工作目录使用 `clever.properties`；`CLEVER_CONFIG_FILE` 可指定其他文件。`CLEVER_JWT_SECRET` 等环境变量优先于对应文件配置，其次使用内置默认值。包含密钥的文件应设置适当权限。原有 `conf/clever.env` 仍受支持。
 
-
 初始化管理员密码仅在账号首次创建时使用；修改配置不会重置数据库中已有账号的密码。持有有效交互式会话时，可通过 `POST /users/me/change-password` 修改密码，现有会话会被撤销。修改启动配置后需要重启。
-[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
-
-Clever 是使用 Java/GraalVM 数据平面、JDBC 持久化控制面的 MCP 网关。本文介绍 JVM 和 AOT（Native Image）两种完整部署包，它们采用统一目录与运维脚本。
 
 ## 选择发行包
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.42-jvm.tar.gz` | 需要兼容的 Java 25 运行时（构建验证采用 GraalVM JDK 25）；安装包不捆绑 JDK。 |
+| JVM | `clever-0.4.0-jvm-linux-amd64.tar.gz` | 需要兼容的 Java 25 运行时（构建验证采用 GraalVM JDK 25）；安装包不捆绑 JDK。 |
 | AOT | `clever-<version>-aot-linux-amd64.tar.gz` | 以 Linux amd64 原生可执行文件运行，无需 Java，但仍要求兼容的系统库并完成独立 Native Image 发行验收。 |
 
 从 `main` 源码构建的 JVM 安装包名为 `clever-<version>-jvm-linux-amd64-worktree.tar.gz`。使用 `main` 的打包工具构建已冻结的 Linux amd64 JVM 候选时，包名为 `clever-<version>-jvm-linux-amd64.tar.gz`。[源码打包](../../../distribution/README.md#build-an-installation-archive-with-maven)
 
 JVM 包内置 PostgreSQL 和供开发使用的 H2；使用 MySQL 时，需自行取得 Connector/J 并放入 `libs/`。Native 仅支持 PostgreSQL：未将 Connector/J 随原生程序分发，是因为其独立的再分发授权尚未确认；H2 则不在此 PostgreSQL-only 发行范围内。这是发行选择，并非 GraalVM 不支持。两种安装包的 PostgreSQL、安全默认值以及配置文件和环境变量优先级一致；直接运行 Native 可执行文件时需显式配置 PostgreSQL。
 
-> 0.3.42 的 GitHub Release 提供 JVM 安装包，包内包含 `lib/clever-core.jar`。安装包随附项目的 `LICENSE` 和 `NOTICE`。Native Image 有独立发布门槛。 [0.3.42](https://github.com/funky-eyes/clever/releases/tag/0.3.42)
+> 0.4.0 JVM 安装包包含 `lib/clever-core.jar`、`LICENSE` 和 `NOTICE`。Native Image 单独发布。
 
 <a id="解压与启动"></a>
 
 ## 下载与解压
 
-从发布页将 `clever-0.3.42-jvm.tar.gz`、`jvm-checksums.sha256` 和 `jvm-build-provenance.json` 下载到同一目录，校验后解压。
+0.4.0 正式发布后，从 [GitHub Releases](https://github.com/funky-eyes/clever/releases) 的 0.4.0 条目下载以下四个文件，放入同一目录。发布前体验请使用同一次已验证的 0.4.0 候选构建产物。
+
+- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-core-0.4.0.jar`
+- `jvm-candidate.txt`
+- `jvm-checksums.sha256`
 
 ```bash
 sha256sum -c jvm-checksums.sha256
 ```
 
-在 macOS 上使用 `shasum -a 256 -c jvm-checksums.sha256`。两个文件均校验通过后再解包。
+三项校验全部通过后，核对 `jvm-candidate.txt` 中的版本、提交和源码树，再解压安装包。
 
 ```sh
-tar -xzf clever-0.3.42-jvm.tar.gz
-cd clever-0.3.42-jvm
+tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
+cd clever-0.4.0-jvm-linux-amd64
 ```
 
 ## 安全配置
@@ -167,6 +137,41 @@ Direct Proxy 的 `tools/call` 应用 Tool 前置插件，并在转发前校验�
 https://your-clever-host.example/console/
 ```
 
+<a id="llm-start"></a>
+
+## LLM 网关快速上手
+
+从 AISIX OSS 迁移前，请按供应商核对 [LLM 行为对照表](../../llm-aisix-matrix/README.md)与[后续变更](../../llm-aisix-matrix/evidence.md)。各网关副本独立限制每分钟请求数和并发数。数据库计量模式可共享每分钟和每日的令牌预留。
+
+1. 本例启动一个网关。平台管理员登录 `/console/`，打开 **LLM 网关 → 平台目录**。
+2. 在 **供应商** 中配置上游地址和密钥。在 **模型别名** 中创建 `support-chat`，选择供应商并填写上游模型 ID。如需团队隔离，可在 **管理团队授权** 中将模型授权给团队。修改已有密钥的上游地址时，需同时替换或清除密钥。
+3. 在 **平台目录 → 调用方令牌** 中创建令牌，选择已授权的 `support-chat`，并把仅显示一次的令牌保存到密钥管理工具。模型列表为空时无法调用任何模型。轮换时先签发新令牌并切换客户端，再撤销旧令牌。 在 **已授权模型** 中可修改允许的模型、暂停或恢复同一个令牌。原令牌值仍可用于恢复后的调用，用量和配额继续按原调用方 ID 归集。
+4. 在 **配额** 选择模型或输入调用方令牌 ID，填写正整数 RPM、并发、TPM 或 UTC 日 token 上限；留空会清除该项。通过 **用量** 按模型和调用方筛选。平台目录需要全局 `llm.manage`；团队读取需要该团队的 `llm.read`，修改需要 `llm.manage`。令牌管理要求有权限的管理会话。
+
+安装 OpenAI Python SDK，将网关根地址写入 `CLEVER_BASE_URL`，调用方令牌写入 `CLEVER_CALLER_TOKEN`。
+
+示例向 `support-chat` 发送两次 Chat 请求。脚本先打印第一次请求的 `x-clever-request-id`，再单独发起一次流式请求。
+
+```python
+import os
+from openai import OpenAI
+
+with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
+            api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
+    print([m.id for m in client.models.list().data])
+    chat = {"model": "support-chat", "messages": [{"role": "user", "content": "Hello"}]}
+    response = client.chat.completions.with_raw_response.create(**chat)
+    print("x-clever-request-id", response.headers["x-clever-request-id"])
+    print(response.parse().choices[0].message.content)
+    with client.chat.completions.create(**chat, stream=True,
+            stream_options={"include_usage": True}) as stream:
+        for chunk in stream:
+            if chunk.choices:
+                print(chunk.choices[0].delta.content or "", end="")
+            elif chunk.usage:
+                print(chunk.usage.total_tokens)
+```
+
 ## 注册 MCP 后端
 
 完成身份验证后，可在控制台注册可访问的 MCP 后端，也可调用管理 API。后端可能还需要单独完成 OAuth 授权；发现和访问受到 RBAC、可见性、OAuth 以及出站网络策略的限制。
@@ -243,7 +248,6 @@ gRPC 管理中的 `timeout_ms` 和 `max_message_bytes` 必须是受支持范围�
 
 **搜索团队：**`GET /teams?search_query=engineering` 仅在调用者已有权限查看的团队中搜索，按名称或描述进行不区分大小写的子串匹配，搜索词最多 500 字符。未提供或传入空白搜索词时返回原有列表；重复参数、控制字符及过长搜索词返回 HTTP 400。搜索不会泄露无权访问的团队。当前尚未支持上游团队 `slug`、游标和 `skip`/`limit` 分页契约，因此只是 ContextForge 团队搜索的**部分对齐**。
 
-
 用户列表可由本地交互式会话追加普通全局 `platform_viewer` 角色。这是追加授权，不会替换已有角色；当前接口无法查看或撤销全局角色。最终授权由服务端执行。
 
 ## 审计日志
@@ -294,41 +298,53 @@ systemd/Docker 建议使用前台 `run`；需要后台管理时可使用 `start`
 - HTTP/3 失败：检查证书、主机名信任和 UDP 监听端口。
 - `start` 报锁冲突或运行目录为符号链接：先调查运行状态并使用真实目录，切勿盲目删除活动锁。
 
-## 相关技术资料
+## 进阶配置：快照、插件和限流
 
-- [Clever distribution](../../../distribution/README.md)
-- [JVM release gate](../../jvm-ga.md)
-- [JVM/AOT release candidate](../../release-candidate.md)
-- [ContextForge 兼容范围](../../COMPATIBILITY.md)
+已注册的 LLM HTTP 路由以及 Realtime/FunASR WebSocket 建连，在使用已验证的 JDBC 运行时策略时，从与调用方授权和路由相同的后台事务快照读取插件状态：启用的 HTTP 钩子正常执行，关闭的钩子跳过。代次变化或快照不可用时请求被拒绝，不会重放钩子或上游调用。自定义运行时存储保留原有行为；开启的 LLM 缓存仍可能在请求时访问数据库。挂载透传候选路径也使用该策略，因此快照不可用时未知路径可能返回 503。 如果 LLM HTTP handler 开始处理后策略发生变化，网关返回结果未知的 HTTP 409，包含 `retryable:false` 和 `x-should-retry:false`，不会重放请求；尚未发送的流式响应会中止。客户端应将结果视为不确定，不能自动重试。FunASR 握手尚未升级时若策略代次发生变化，返回 HTTP 503。
 
-## LLM 网关快速上手
+实验性的 Gateway/Tool 快照影子模式默认关闭，仅用于后台读取，**不会减少 MCP 请求的数据库查询**。配置方法及限制见 [快照影子模式](../../snapshot-shadow.md)。
 
-从 AISIX OSS 迁移前，请按供应商核对 [LLM 行为对照表](../../llm-aisix-matrix/README.md)与[后续变更](../../llm-aisix-matrix/evidence.md)。各网关副本独立限制每分钟请求数和并发数。数据库计量模式可共享每分钟和每日的令牌预留。
+生产 MCP 快照与影子模式独立。插件全局关闭后重新启用时，使用快照的请求可能在刷新或快照到期前仍看到关闭状态；正常最大有效期为 5 秒，可通过 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 调整。数据库无法提供新鲜快照时，生产 MCP 可继续使用上一次成功的快照，默认最多一小时，可通过 `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` 调整。窗口内可能尚未看到撤权。数据库代理或复制延迟需要单独验证。
 
-1. 两个副本使用同一主数据库、JWT 签名密钥和加密密钥。平台管理员登录 `/console/`，打开 **LLM 网关 → 平台目录**。
-2. 在 **供应商** 中配置上游地址和密钥。在 **模型别名** 中创建 `chat`，选择供应商并填写上游模型 ID。如需团队隔离，可在 **管理团队授权** 中将模型授权给团队。修改已有密钥的上游地址时，需同时替换或清除密钥。
-3. 在 **平台目录 → 调用方令牌** 中创建令牌，选择已授权的 `chat`，并把仅显示一次的令牌保存到密钥管理工具。模型列表为空时无法调用任何模型。轮换时先签发新令牌并切换客户端，再撤销旧令牌。 在 **已授权模型** 中可修改允许的模型、暂停或恢复同一个令牌。原令牌值仍可用于恢复后的调用，用量和配额继续按原调用方 ID 归集。
-4. 在 **配额** 选择模型或输入调用方令牌 ID，填写正整数 RPM、并发、TPM 或 UTC 日 token 上限；留空会清除该项。通过 **用量** 按模型和调用方筛选。平台目录需要全局 `llm.manage`；团队读取需要该团队的 `llm.read`，修改需要 `llm.manage`。令牌管理要求有权限的管理会话。
+MCP、LLM、文件、任务、视频、治理和影子快照的默认刷新周期均为 5 秒，可通过 `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` 调整。调度器会在当前快照到期前为下一代快照预留加载时间。
 
-安装 OpenAI Python SDK，将网关根地址写入 `CLEVER_BASE_URL`，调用方令牌写入 `CLEVER_CALLER_TOKEN`。
+本地 `prompts/get` 和 `resources/read` 在本地哈希规范且唯一、认证及策略受支持时可使用快照。存在联邦记录时，还要求所有联邦哈希规范；对资源读取，还要求已安装插件全局关闭，且完整校验后的目标哈希与联邦记录不冲突；存在歧义或不支持的请求仍走现有数据库路径。
 
-```python
-import os
-from openai import OpenAI
+对于符合条件的本地请求，已映射且启用、没有匹配待处理邀请的 OIDC 用户可使用同一快照进行认证、授权、资源读取和插件策略处理。首次开通及邀请兑换仍走数据库路径。OIDC 签名密钥发现或刷新仍可能访问身份提供方。
 
-with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
-            api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
-    print([m.id for m in client.models.list().data])
-    chat = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
-    print(client.chat.completions.create(**chat).choices[0].message.content)
-    with client.chat.completions.create(**chat, stream=True,
-            stream_options={"include_usage": True}) as stream:
-        for chunk in stream:
-            if chunk.choices:
-                print(chunk.choices[0].delta.content or "", end="")
-            elif chunk.usage:
-                print(chunk.usage.total_tokens)
-```
+完整校验通过、没有 `Mcp-Method` 请求头或使用扩展请求头的扩展通知，在插件未安装或全局关闭、认证和策略受支持且未选择 Direct Proxy 时可使用认证快照。其他通知保持现有路径；`notifications/initialized` 仍不受支持。 未安装 HTTP 前置或后置钩子时，受支持的通知也可以在全局 MCP 插件启用时使用已验证的生产快照，并按所选代次执行 MCP 前置钩子。在整个插件链执行前后检查代次和调用方，不在各个钩子之间检查；观察到代次变化或撤权时拒绝请求，不会重放钩子。
+
+用户委托的 API Token 让程序在用户授予的范围内调用模型。例如，团队脚本可以使用成员创建的令牌，无需该成员保持登录。如果这名成员失去调用权限，网关在观察到变更后会拒绝该令牌。
+
+启用快照时，符合条件的 MCP 请求默认使用 `CLEVER_MCP_AUTHORIZATION_MODE=memory`。每个实例用自己的已验证快照校验用户委托的 API Token、账号、团队成员关系和角色。各实例成功刷新到包含变更的快照后撤权生效，数据库故障期间可能延迟。需要沿用实时校验时，设置 `CLEVER_MCP_AUTHORIZATION_MODE=database`。显式选择 `memory` 时，启动必须能启用受支持的快照。
+
+LLM 数据面默认使用[快照鉴权](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode)，适用于用户委托的 API Token 和映射到此类令牌的 OIDC 调用方。对于管理接口、直接 A2A 调用、传统 MCP 路径和使用 `database` 模式的数据面，网关每次都会实时校验数据库中的令牌、账号状态、团队成员关系和角色授权。需要实时校验时，若授权存储不可用，网关会在派发前返回 HTTP 503。已发送的请求无法撤回。Bootstrap 身份的 API Token 仍须配置有效的 bootstrap 信任锚。
+
+符合条件的本地 Prompt/Resource 读取在插件启用时也使用同一快照执行 HTTP、MCP 和资源或 Prompt 钩子。钩子执行期间观察到快照代次变化会拒绝请求，不重放钩子；插件自身的外部访问不受此保证。已校验扩展通知仍有单独的快照条件，其他路径仍可能同步访问数据库。
+
+符合条件的根路径和虚拟服务器目录 Tool `tools/list`、`tools/call` 使用同一代调用者和 HTTP 插件策略，包括已验证且已映射的 OIDC 用户。Tool 处理开始后若代际变化，关联请求 ID 的 MCP 错误包含 `outcome: unknown` 和 `retryable: false`，客户端不要自动重发。不支持的策略固定走完整数据库路径。OIDC 首次建号、邀请兑现和 Task 持久化保留既有数据库路径。
+
+走生产 MCP 快照的 gRPC Tool 列表和调用从内存读取服务注册与 Reflection 结果。gRPC 管理接口、工具预览和旧版 MCP 的 gRPC 路径仍在请求时查库。满足条件的直连 A2A 在已运行实例上享有同样的断库续用时限，派发前会对照当前快照重新检查调用者和 Agent。快照缺失或过期时返回 HTTP 503。旧版 A2A 路径和进程启动仍需要数据库连接。[各路径的断库行为](../../CONFIGURATION.md#database-outage-behavior-by-route)
+
+存在 Tool 或 A2A 插件绑定时，受支持的 MCP 列表、服务发现和取消通知仍可使用快照并执行全局 MCP 钩子；`tools/call` 仍可能回退到数据库路径。
+
+目录 Tool 的团队绑定在后台一致性事务中按数据库规则预解析；最多预计算 256 个团队与 Tool 组合和 20,000 条匹配绑定，且没有不受支持的 Agent 绑定时，调用可使用快照。有 Tool 绑定的 Direct Proxy 动态调用、超限及其他不支持的情形仍使用数据库路径；快照未涵盖的目标会被拒绝。
+
+Agent 插件的 `on_error: fail` 和 `ignore` 绑定也可在同一事务中预解析，分别最多覆盖 256 个团队与 Agent 组合及 20,000 条匹配绑定。`on_error: disable` 要求失败后持久禁用，仍使用数据库路径。
+
+Gateway 熔断策略持久化并由后台刷新；熔断状态和半开探测由各副本独立维护，状态查询和重置只作用于处理该管理请求的副本。未配置熔断策略时不限制请求。策略变更在快照刷新后生效；策略快照不可用或过期时拒绝请求。
+
+可选的 Tool 熔断插件也由各副本分别维护滚动窗口和半开探测；副本重启后本地状态重置。
+
+MCP 和 Tool 限流默认关闭，只有配置后才生效。每个副本使用 Bucket4j 令牌桶独立计数，重启后重置；副本增多时总放行量可能随之增加。Tool 绑定只支持 `backend: memory` 和 `algorithm: token_bucket`；原 `fixed_window`、`sliding_window` 配置必须改为令牌桶配置，不会自动转换。
+
+MCP 的 `requests` 指每个 `window` 补充的令牌数，桶容量也是 `requests`；空闲后可一次放行至多该数量。它不是精确滑动窗口，也不是副本间共享的配额。
+
+可选的 MCP 数据面审计使用有界内存队列后台写入；直接 A2A 审计独立启用。队列默认 10,000 条（`CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY`），满时丢弃新记录。写入失败后默认额外重试最多 3 次（`CLEVER_DATA_PLANE_AUDIT_MAX_RETRIES`），每次间隔 1 秒（`CLEVER_DATA_PLANE_AUDIT_RETRY_INTERVAL_MS`，单位毫秒），耗尽后丢弃；重试使用同一记录 ID。关闭时在有限时间内尽力排空，崩溃或强制终止可能丢失记录。请监控 `clever_audit_data_plane_dropped_total` 和 `clever_audit_writes_failed_total`；此机制不保证零丢失。
+
+直接 A2A 调用审计不受 MCP 审计开关影响，始终使用同一队列异步写入。
+
+## LLM 端点与策略
 
 | 端点或字段 | 支持范围 |
 | --- | --- |
@@ -561,3 +577,10 @@ Messages、Responses、Gemini、文本补全和重排可在[协议绑定](../../
 在 24 小时内将 SDK 响应里的 `x-clever-request-id` 粘贴到**路由解释**。调用者可查看自己的摘要，具备相应范围 `llm.manage` 权限的运维可查看选中目标及尝试时间线。[请求和尝试诊断](../../llm-registry.md#request-and-attempt-diagnostics) 调用方解释使用每节点最近 8,192 条的有界内存视图；跨节点或较早请求首次查询可能返回空解释，后台读取完成后可重试。数据库中断时仅能读取本节点已有的解释。
 
 **401** 检查令牌过期或撤销；**403** 检查团队、会话权限、模型授权和启用状态；**409** 刷新版本；**429** 查看错误码并遵循返回的 `Retry-After`；**502/504** 检查供应商配置及超时；**503** 检查依赖服务或数据库。SSE 开始后如收到错误或未见 `[DONE]` 即结束，此次响应不完整。[API 与租约规则](../../llm-registry.md)
+
+## 相关技术资料
+
+- [Clever distribution](../../../distribution/README.md)
+- [JVM release gate](../../jvm-ga.md)
+- [JVM/AOT release candidate](../../release-candidate.md)
+- [ContextForge 兼容范围](../../COMPATIBILITY.md)

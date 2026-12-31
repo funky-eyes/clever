@@ -154,7 +154,6 @@ class JdbcWorkloadAuthenticationSnapshotTest {
             var issued = live.issue("w", "primary", Duration.ofSeconds(10), 100);
             JdbcWorkloadAuthenticationSnapshot snapshot;
             try (Connection c = dataSource.getConnection()) {
-                c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
                 c.setAutoCommit(false);
                 snapshot = JdbcWorkloadAuthenticationSnapshot.load(c, 100);
                 c.commit();

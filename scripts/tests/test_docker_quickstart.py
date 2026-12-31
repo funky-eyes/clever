@@ -1,10 +1,12 @@
 """Security and loopback contracts for the disposable Docker example."""
+import hashlib
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -41,15 +43,48 @@ class DemoContracts(unittest.TestCase):
             return urllib.error.HTTPError('http://127.0.0.1/mcp', status, 'error', {}, body)
 
         expected = {'message': 'Hello from Clever!'}
-        with patch.object(demo, 'invoke', side_effect=[http_error(401, 'Invalid session'), expected]) as call:
-            with patch.object(demo.time, 'sleep'):
-                self.assertEqual(demo.invoke_when_session_visible('session'), expected)
-            self.assertEqual(call.call_count, 2)
-        for error in [http_error(401, 'Bad credentials'), http_error(503, 'Unavailable')]:
-            with self.subTest(status=error.code), patch.object(demo, 'invoke', side_effect=error) as call:
+        listing = {'jsonrpc': '2.0', 'id': 1, 'result': {'tools': [{'name': demo.TOOL}]}}
+        probes = [http_error(401, 'Invalid session'), http_error(401, 'Unauthorized'), listing]
+        with patch.object(demo, 'post', side_effect=probes) as post, patch.object(
+                demo, 'invoke', return_value=expected) as call, patch.object(demo.time, 'sleep'):
+            self.assertEqual(demo.invoke_when_session_visible('session'), expected)
+            self.assertEqual(['tools/list'] * 3, [entry.args[-1] for entry in post.call_args_list])
+            call.assert_called_once_with('session')
+        for error in [http_error(401, 'Bad credentials'), http_error(503, 'Unavailable'), http_error(403, 'Forbidden')]:
+            with self.subTest(status=error.code), patch.object(demo, 'post', side_effect=error) as post, \
+                    patch.object(demo, 'invoke') as call:
                 with self.assertRaises(urllib.error.HTTPError):
                     demo.invoke_when_session_visible('session')
-                self.assertEqual(call.call_count, 1)
+                self.assertEqual(post.call_count, 1)
+                call.assert_not_called()
+        with patch.object(demo, 'post', return_value=listing), patch.object(
+                demo, 'invoke', side_effect=http_error(401, 'Invalid session')) as call:
+            with self.assertRaises(urllib.error.HTTPError):
+                demo.invoke_when_session_visible('session')
+            call.assert_called_once_with('session')
+
+    def test_new_session_cannot_dispatch_after_missing_tool_or_deadline(self):
+        listing = {'jsonrpc': '2.0', 'id': 1, 'result': {'tools': []}}
+        with patch.object(demo, 'post', return_value=listing), patch.object(demo, 'invoke') as call, \
+                patch.object(demo.time, 'monotonic', side_effect=[0, 0, 25, 25]), patch.object(demo.time, 'sleep'):
+            with self.assertRaises(RuntimeError):
+                demo.invoke_when_session_visible('session')
+            call.assert_not_called()
+
+    def test_unexpected_discovery_and_shutdown_stop_before_dispatch(self):
+        bad = urllib.error.HTTPError('http://127.0.0.1/mcp', 401, 'error', {}, io.BytesIO(b'not JSON'))
+        with patch.object(demo, 'invoke') as call:
+            with patch.object(demo, 'post', side_effect=bad), self.assertRaises(urllib.error.HTTPError):
+                demo.invoke_when_session_visible('session')
+            with patch.object(demo, 'post', return_value={'error': {}}), self.assertRaises(RuntimeError):
+                demo.invoke_when_session_visible('session')
+            stopping = threading.Event()
+            empty = {'jsonrpc': '2.0', 'id': 1, 'result': {'tools': []}}
+            with patch.object(demo, 'post', return_value=empty) as post, patch.object(
+                    stopping, 'wait', side_effect=lambda delay: stopping.set()):
+                self.assertIsNone(demo.invoke_when_session_visible('session', stopping))
+                self.assertEqual(1, post.call_count)
+            call.assert_not_called()
 
     def test_http_redirect_does_not_forward_credentials(self):
         received = []
@@ -124,6 +159,70 @@ esac
 
 
 class DockerPinnedEndpointTests(unittest.TestCase):
+    def test_verified_candidate_uses_local_archive_and_rejects_bad_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            docker = folder / 'docker'
+            docker.write_text("""#!/bin/sh
+case "$1:$2" in
+  context:show) echo selected-local ;;
+  context:inspect) echo unix:///tmp/docker.sock ;;
+  --host:unix:///tmp/docker.sock)
+    case "$3" in
+      version) echo 28.0.4 ;;
+      build) for last do :; done
+             test -s "$last/clever-jvm.tar.gz" || exit 99
+             echo "$*" >> "$DOCKER_LOG" ;;
+      run) echo "$*" >> "$DOCKER_LOG" ;;
+      *) exit 98 ;;
+    esac ;;
+  *) exit 97 ;;
+esac
+""")
+            docker.chmod(0o755)
+            downloader = folder / 'curl'
+            downloader.write_text('#!/bin/sh\necho unexpected-download >&2\nexit 99\n')
+            downloader.chmod(0o755)
+            log = folder / 'calls'
+            env = dict(os.environ, PATH=tmp + os.pathsep + '/usr/bin:/bin', DOCKER_LOG=str(log))
+            env.pop('DOCKER_HOST', None)
+            name = 'clever-0.4.0-jvm-linux-amd64'
+            archive = folder / (name + '.tar.gz')
+            def fixture(version='0.4.0', runtime='jvm', platform='linux-amd64', source=''):
+                data = (f'version={version}\nruntime={runtime}\nplatform={platform}\n'
+                        f'sha={"a"*40}\ntree={"b"*40}\n{source}').encode()
+                with tarfile.open(archive, 'w:gz') as bundle:
+                    info = tarfile.TarInfo(name + '/meta/manifest.properties')
+                    info.size = len(data)
+                    bundle.addfile(info, io.BytesIO(data))
+                return hashlib.sha256(archive.read_bytes()).hexdigest()
+
+            def launch(*args):
+                return subprocess.run(['sh', str(DEMO_DIR / 'run.sh'), *args],
+                                      env=env, capture_output=True, text=True, timeout=10)
+
+            digest = fixture()
+            for args in [('--candidate',), ('--candidate', archive, '0' * 64),
+                         ('--candidate', archive, 'invalid'), ('--other', archive, digest)]:
+                result = launch(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('unexpected-download', result.stderr)
+                self.assertFalse(log.exists())
+            for changes in [dict(version='0.4.0-SNAPSHOT'), dict(runtime='aot'),
+                            dict(platform='portable'), dict(source='source=worktree\n')]:
+                with self.subTest(changes=changes):
+                    result = launch('--candidate', archive, fixture(**changes))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn('unexpected-download', result.stderr)
+                    self.assertFalse(log.exists())
+            digest = fixture()
+            result = launch('--candidate', archive, digest)
+            self.assertEqual(0, result.returncode, result.stderr)
+            build, run = log.read_text().splitlines()
+            self.assertIn('--build-arg CLEVER_SHA256=' + digest, build)
+            self.assertIn('clever-local-demo:0.4.0', build)
+            self.assertIn('127.0.0.1:6011:6011 clever-local-demo:0.4.0', run)
+
     def test_checked_socket_is_used_for_version_build_and_run(self):
         with tempfile.TemporaryDirectory() as tmp:
             bindir = Path(tmp)

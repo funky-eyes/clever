@@ -479,9 +479,9 @@ class JdbcLlmRouteSnapshotTest {
             registry.issue(caller, Set.of(model.id(), wildcard.id()));
             JdbcLlmRouteSnapshot snapshot;
             try (var connection = db.getConnection()) {
-                connection.setTransactionIsolation(java.sql.Connection.TRANSACTION_SERIALIZABLE);
                 connection.setAutoCommit(false);
                 var authentication = new JdbcAuthenticationSnapshotLoader(db).load(connection);
+                var original = JdbcLlmRouteSnapshot.load(connection, registry);
                 try (var writer = db.getConnection();
                         var update =
                                 writer.prepareStatement("UPDATE clever_llm_provider SET secret_enc=? WHERE id=?")) {
@@ -490,6 +490,17 @@ class JdbcLlmRouteSnapshotTest {
                     assertThat(update.executeUpdate()).isOne();
                 }
                 snapshot = JdbcLlmRouteSnapshot.load(connection, registry);
+                assertThat(original.sameData(snapshot)).isFalse();
+                var previousRoute = original.resolve("caller", team, "chat").getFirst();
+                assertThat(original.<String>dispatch(
+                                "caller",
+                                previousRoute,
+                                null,
+                                owner.id(),
+                                new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                                () -> {},
+                                (actual, adapter, endpoint, secret) -> secret))
+                        .isEqualTo("provider-secret");
                 var claims = new icu.funkye.clever.auth.LocalJwtService.TokenClaims(
                         owner.id(), "caller", "api", Set.of("llm.invoke"), Set.of(team), true, false, now, now + 3600);
                 assertThat(authentication.apiToken(claims, now, false)).isEqualTo(caller);
@@ -536,7 +547,7 @@ class JdbcLlmRouteSnapshotTest {
                                 assertThat(actual.providerModel()).isEqualTo("upstream");
                                 return secret;
                             }))
-                    .isEqualTo("provider-secret");
+                    .isEqualTo("intervening-secret");
             assertThatThrownBy(() -> snapshot.dispatch(
                             "caller",
                             selected,

@@ -17,7 +17,8 @@ import java.util.Optional;
 import java.util.function.Function;
 
 /**
- * Resource/Prompt view loaded only inside a caller-owned consistent transaction.
+ * Resource/Prompt view loaded in a caller-owned READ COMMITTED transaction.
+ * The composite loader validates the complete generation before publication.
  * Full lookup views reject noncanonical persisted hashes: SQL collation can match uppercase or padded values
  * that Java's exact map lookup would not. This conservative rejection is an intentional difference
  * from legacy reads and must be accepted and tested before production wiring. A list-only view
@@ -100,12 +101,7 @@ public final class JdbcResourcePromptSnapshot {
 
     private static JdbcResourcePromptSnapshot load(
             Connection connection, boolean localCatalog, boolean lookupsAvailable) throws Exception {
-        if (connection.getAutoCommit()) throw new IllegalArgumentException("Consistent transaction required");
-        int minimum = "H2".equalsIgnoreCase(connection.getMetaData().getDatabaseProductName())
-                ? Connection.TRANSACTION_SERIALIZABLE
-                : Connection.TRANSACTION_REPEATABLE_READ;
-        if (connection.getTransactionIsolation() < minimum)
-            throw new IllegalArgumentException("Repeatable-read transaction required");
+        JdbcSnapshotRead.requireTransaction(connection);
         var resources = new ArrayList<Federated<ResourceRecord>>();
         try (var s = connection.prepareStatement(
                         "SELECT r.*,g.id AS snapshot_gateway_id,g.enabled AS snapshot_gateway_enabled FROM clever_resource r LEFT JOIN clever_gateway g ON g.id=r.gateway_id ORDER BY r.uri,r.id");

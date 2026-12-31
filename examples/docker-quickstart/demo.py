@@ -69,21 +69,35 @@ def invoke(token):
     return result['structuredContent']
 
 
-def invoke_when_session_visible(token):
-    # Login writes the session before the MCP serving snapshot refreshes. A
-    # 401 Invalid session is rejected at authentication, before tool dispatch.
-    deadline = time.monotonic() + 10
-    while True:
+def invoke_when_session_visible(token, stopping=None):
+    # A fresh session or gateway can take a snapshot refresh to become visible.
+    # Only repeat discovery. Even a 401 from tools/call is terminal.
+    deadline = time.monotonic() + (20 if stopping is not None else 10)
+    while stopping is None or not stopping.is_set():
+        if time.monotonic() >= deadline:
+            raise RuntimeError('Demo tool did not become available before the deadline')
         try:
-            return invoke(token)
+            listing = post('/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list',
+                           'params': {'_meta': META}}, token, 'tools/list')
         except urllib.error.HTTPError as exc:
-            try:
-                invalid_session = exc.code == 401 and json.load(exc).get('detail') == 'Invalid session'
-            except (ValueError, AttributeError):
-                invalid_session = False
-            if not invalid_session or time.monotonic() >= deadline:
+            with exc:
+                try:
+                    pending = exc.code == 401 and json.load(exc).get('detail') in ('Invalid session', 'Unauthorized')
+                except (ValueError, AttributeError):
+                    pending = False
+            if not pending:
                 raise
+        else:
+            result = listing.get('result')
+            if (listing.get('jsonrpc') != '2.0' or listing.get('id') != 1 or 'error' in listing
+                    or not isinstance(result, dict) or not isinstance(result.get('tools'), list)):
+                raise RuntimeError('Unexpected demo tool listing')
+            if any(isinstance(tool, dict) and tool.get('name') == TOOL for tool in result['tools']):
+                return invoke(token)
+        if stopping is None:
             time.sleep(.25)
+        else:
+            stopping.wait(.25)
 
 
 class Fixture(http.server.BaseHTTPRequestHandler):
@@ -191,21 +205,7 @@ def run():
         post('/gateways', {'name': 'local-demo', 'url': 'http://127.0.0.1:18081/mcp',
                            'transport': 'streamable-http', 'auth_type': 'open',
                            'visibility': 'public'}, token)
-        # Gateway writes and the serving snapshot may become visible at different times.
-        deadline = time.monotonic() + 20
-        while not stopping.is_set():
-            try:
-                listing = post('/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list',
-                    'params': {'_meta': META}}, token, 'tools/list')
-                if any(t.get('name') == TOOL for t in listing.get('result', {}).get('tools', [])):
-                    invoke_when_session_visible(token)
-                    break
-            except urllib.error.HTTPError as exc:
-                if exc.code != 401:
-                    raise
-            if time.monotonic() >= deadline:
-                raise RuntimeError('Demo tool did not become available within 20 seconds')
-            stopping.wait(.25)
+        invoke_when_session_visible(token, stopping)
         if stopping.is_set():
             return
         stock = inventory.start()

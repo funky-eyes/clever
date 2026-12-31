@@ -9,7 +9,7 @@ body:
     id: version
     attributes:
       label: Clever release or commit
-      placeholder: "0.3.42 JVM or a short commit SHA"
+      placeholder: "0.4.0 JVM or a short commit SHA"
     validations:
       required: true
   - type: input

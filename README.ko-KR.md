@@ -12,13 +12,36 @@ AI 인프라의 라우팅, 보안과 관측을 한곳에서.
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
-<img src="docs/images/clever-console-preview.png" alt="Clever console preview" width="920">
+**[모델 라우팅](docs/guide/ko-KR/console.md#models)** · **[MCP 및 에이전트](docs/guide/ko-KR/console.md#mcp)** · **[모델 키 없이 Docker로 체험하기](examples/docker-quickstart/README.ko-KR.md)**
+
+<a href="docs/guide/ko-KR/console.md"><img src="docs/guide/images/start-en.png" alt="모델, MCP 서비스 또는 REST API로 시작하기" width="920"></a>
 
 <sub>콘솔 미리보기 · 가상 데이터이며 백엔드 검증을 의미하지 않습니다</sub>
 
 </div>
 
-**정식 릴리스:** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · Native Image는 포함되지 않습니다. `main`은 0.4.0-SNAPSHOT이며 문서에 더 최신 기능이 포함될 수 있습니다. [릴리스 노트](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md).
+[화면으로 보는 콘솔 가이드](docs/guide/ko-KR/console.md) · [0.4.0으로 업그레이드](docs/releases/0.4.0.md)
+
+<details>
+<summary>MCP 서비스, 모델 장애 조치와 팀 예산</summary>
+
+**등록한 MCP 서비스에서 도구 검색**
+
+[![등록한 MCP 서비스에서 도구 검색](docs/guide/images/gateways-en.png)](docs/guide/ko-KR/console.md#mcp)
+
+**요청 제한 후 예비 공급자로 전환한 요청**
+
+[![요청 제한 후 예비 공급자로 전환한 요청](docs/guide/images/llm-explain-en.png)](docs/guide/ko-KR/console.md#models)
+
+**팀의 예상 비용과 보류 금액 및 잔액**
+
+[![팀의 예상 비용과 보류 금액 및 잔액](docs/guide/images/llm-budget-en.png)](docs/guide/ko-KR/console.md#budget)
+
+</details>
+
+**Clever 0.4.0 JVM · 출시 미리 보기** · Linux x86-64 · GraalVM JDK 25 · [릴리스 노트](docs/releases/0.4.0.md)
+
+[LLM 사용량 관리](docs/llm-replica-contract.md#choose-a-billing-topology)의 기본 모드는 `memory`입니다. 이 모드에서는 게이트웨이 한 대만 추론 요청을 받아야 합니다. 여러 대가 동시에 요청을 받으려면 모든 인스턴스에 `CLEVER_LLM_ACCOUNTING_MODE=database`를 설정하고 쓰기 가능한 동일한 주 데이터베이스에 연결하세요. 분당 토큰 한도(TPM), 일일 토큰 한도와 예산 예약액을 공유할 수 있습니다. 분당 요청 수(RPM), 조건부 속도 제한과 동시 실행 한도는 인스턴스별로 적용됩니다.
 
 ## Clever로 할 수 있는 일
 
@@ -33,8 +56,6 @@ AI 인프라의 라우팅, 보안과 관측을 한곳에서.
 <a id="capabilities"></a>
 
 ## 주요 기능
-
-아래는 개발 브랜치의 기능이며 모든 기능이 0.3.42에 포함되는 것은 아닙니다.
 
 | 분야 | 지원 기능 |
 | --- | --- |
@@ -53,23 +74,30 @@ AI 인프라의 라우팅, 보안과 관측을 한곳에서.
 
 > **에이전트에 재고 조회만 허용하기** · [Docker 데모 실행](examples/docker-quickstart/README.ko-KR.md)
 >
-> JVM 정식 버전으로 OpenAPI 예제를 가져와 읽기 전용 접근을 확인합니다. 처음 실행할 때 로컬에서 이미지를 빌드합니다.
+> OpenAPI 예제를 가져와 읽기 전용 접근을 확인합니다. 기본적으로 스크립트에 지정된 공개 JVM 배포본으로 로컬에서 Docker 이미지를 빌드합니다. 0.4.0을 미리 사용하려면 `--candidate`에 로컬 출시 후보 압축 파일과 검증된 SHA-256 값을 지정하세요.
 
-호환되는 POSIX 호스트 및 Java 25 런타임이 필요합니다. 0.3.42 JVM 정식 릴리스는 GraalVM JDK 25.4 계열에서 빌드하고 검증했습니다. 아래 로컬 예제에서는 OpenSSL로 초기 로그인 자격 증명을 생성합니다.
+Linux x86-64와 GraalVM JDK 25를 준비하세요. 로컬 예제에서는 OpenSSL로 초기 로그인 정보를 생성합니다.
 
 ### 1. JVM 설치 패키지 다운로드, 검증 및 압축 해제
 
-[0.3.42 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42)에서 `clever-0.3.42-jvm.tar.gz`, `jvm-checksums.sha256`, `jvm-build-provenance.json`을 같은 디렉터리에 다운로드합니다. 패키지에 `lib/clever-core.jar`가 들어 있습니다. 소스 빌드는 [배포 가이드](distribution/README.md)를 참고하세요.
+0.4.0이 출시되면 [GitHub Releases](https://github.com/funky-eyes/clever/releases)의 0.4.0 항목에서 아래 파일 네 개를 같은 디렉터리에 다운로드합니다. 출시 전에는 검증된 동일한 0.4.0 후보 빌드의 파일을 사용합니다.
+
+- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-core-0.4.0.jar`
+- `jvm-candidate.txt`
+- `jvm-checksums.sha256`
+
+[소스에서 개발용 설치 파일 빌드](distribution/README.md#build-an-installation-archive-with-maven)
 
 ```bash
 sha256sum -c jvm-checksums.sha256
 ```
 
-macOS에서는 `shasum -a 256 -c jvm-checksums.sha256`을 사용합니다. 두 파일 모두 확인되면 압축을 풉니다.
+세 체크섬이 모두 일치하고 `jvm-candidate.txt`의 버전, 커밋, 소스 트리가 올바른지 확인한 후 압축을 풉니다.
 
 ```sh
-tar -xzf clever-0.3.42-jvm.tar.gz
-cd clever-0.3.42-jvm
+tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
+cd clever-0.4.0-jvm-linux-amd64
 ```
 
 <a id="2-로컬-인스턴스-실행"></a>
@@ -105,7 +133,7 @@ EOF
 
 ### 3. Clever 시작 및 상태 확인
 
-`conf/clever.properties`를 저장한 후 압축을 푼 설치 디렉터리(`clever-0.3.42-jvm/`)에서 다음 명령을 실행합니다.
+`conf/clever.properties`를 저장한 후 압축을 푼 설치 디렉터리(`clever-0.4.0-jvm-linux-amd64/`)에서 다음 명령을 실행합니다.
 
 ```sh
 ./bin/clever run

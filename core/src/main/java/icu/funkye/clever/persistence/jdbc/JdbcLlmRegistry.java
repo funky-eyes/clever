@@ -166,14 +166,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + ROUTE_ORDER;
     private static final String GRANTED_ROUTES =
             ROUTE_PRIMARY + GRANTED + " UNION ALL " + ROUTE_BACKUP + GRANTED + ROUTE_ORDER;
-    private static final String WILDCARD_REGISTRATIONS =
+    private static final String WILDCARD_MATCH =
             """
-            SELECT name FROM clever_llm_model
-            WHERE team_id=? AND POSITION('*' IN name)>0 AND CHAR_LENGTH(?)>=CHAR_LENGTH(name)-1
-              AND LEFT(?,POSITION('*' IN name)-1)=LEFT(name,POSITION('*' IN name)-1)
-              AND RIGHT(?,CHAR_LENGTH(name)-POSITION('*' IN name))=RIGHT(name,CHAR_LENGTH(name)-POSITION('*' IN name))
-            ORDER BY CHAR_LENGTH(name) DESC,name
+            POSITION('*' IN name)>0 AND CHAR_LENGTH(%1$s)>=CHAR_LENGTH(name)-1
+              AND LEFT(%1$s,POSITION('*' IN name)-1)=LEFT(name,POSITION('*' IN name)-1)
+              AND RIGHT(%1$s,CHAR_LENGTH(name)-POSITION('*' IN name))=RIGHT(name,CHAR_LENGTH(name)-POSITION('*' IN name))
             """;
+    private static final String WILDCARD_REGISTRATIONS = "SELECT name FROM clever_llm_model WHERE team_id=? AND "
+            + WILDCARD_MATCH.formatted("?") + " ORDER BY CHAR_LENGTH(name) DESC,name";
     private static final String CONCRETE_ALIAS = " AND m.name NOT LIKE '%*%'";
     private static final String VERIFY_COLUMNS = "SELECT m.id,m.team_id,m.name,p.id,";
     private static final String VERIFY_META =
@@ -1199,7 +1199,11 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             ps.setLong(index++, selected.modelVersion());
             ps.setString(index++, selected.providerId());
             ps.setLong(index++, selected.providerVersion());
-            if (tokenId != null) bindGrant(ps, index, tokenId);
+            if (tokenId != null) {
+                bindGrant(ps, index, tokenId);
+                index += 2;
+            }
+            if (selected.wildcard()) ps.setString(index, selected.alias());
             try (var rows = ps.executeQuery()) {
                 if (!rows.next() || !selected.registrationAlias().equals(rows.getString(3))) throw new Conflict();
                 if (!selected.baseUrl().equals(rows.getString(11))) throw new Conflict();
@@ -1248,7 +1252,6 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                     throw new Conflict();
                 if (secret == null) throw new Conflict();
             }
-            if (selected.wildcard()) c.rollback();
         }
         return dispatch.send(model, adapter, endpoint, secret);
     }
@@ -1336,18 +1339,26 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
 
     private static PreparedStatement verification(
             Connection c, Route selected, boolean granted, boolean account, boolean member) throws SQLException {
+        String sql = verificationQuery(c, selected.priority() == 0, granted, account, member);
         if (selected.wildcard()) {
             if (selected.priority() != 0
                     || selected.capability() == Capability.PASSTHROUGH
                     || selected.providerModel() == null
                     || !LlmWildcardAlias.concrete(selected.alias())) throw new Conflict();
-            // Read name shadowing and the granting registration in the same authoritative snapshot.
-            c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
-            c.setAutoCommit(false);
-            if (!selected.registrationAlias().equals(registrationFor(c, selected.teamId(), selected.alias())))
-                throw new Conflict();
+            // Resolve shadowing before eligibility or grants, in the same statement that returns the credential.
+            // Concrete aliases are ASCII. A binary operand keeps MySQL's default collation from folding case.
+            String type = "MySQL".equals(c.getMetaData().getDatabaseProductName()) ? "BINARY" : "VARCHAR(128)";
+            sql +=
+                    """
+                     AND m.id=(SELECT id FROM clever_llm_model
+                       CROSS JOIN (SELECT CAST(? AS %s) AS requested_alias) request_name
+                       WHERE team_id=m.team_id AND (name=requested_alias OR (%s))
+                       ORDER BY CASE WHEN POSITION('*' IN name)=0 THEN 0 ELSE 1 END,CHAR_LENGTH(name) DESC,name
+                       LIMIT 1)
+                    """
+                            .formatted(type, WILDCARD_MATCH.formatted("requested_alias"));
         }
-        return c.prepareStatement(verificationQuery(c, selected.priority() == 0, granted, account, member));
+        return c.prepareStatement(sql);
     }
 
     private static String verificationQuery(

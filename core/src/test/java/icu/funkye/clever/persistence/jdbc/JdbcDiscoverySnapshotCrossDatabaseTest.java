@@ -70,6 +70,7 @@ class JdbcDiscoverySnapshotCrossDatabaseTest {
 
     private static void exercise(String url, String user, String password, DatabaseDialect dialect) throws Exception {
         HikariConfig cfg = new HikariConfig();
+        cfg.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
         cfg.setJdbcUrl(url);
         if (user != null) cfg.setUsername(user);
         if (password != null) cfg.setPassword(password);
@@ -122,6 +123,7 @@ class JdbcDiscoverySnapshotCrossDatabaseTest {
             store.createGateway(gateway);
             try {
                 store.replaceSnapshot(gatewayId, List.of(tool), List.of(), List.of());
+                var snapshot = new JdbcGatewayToolSnapshotLoader(ds, cipher).load();
                 CountDownLatch firstRead = new CountDownLatch(1);
                 CountDownLatch changed = new CountDownLatch(1);
                 DataSource fenced = pauseAfterGatewayRead(ds, firstRead, changed);
@@ -148,12 +150,15 @@ class JdbcDiscoverySnapshotCrossDatabaseTest {
                     } finally {
                         changed.countDown();
                     }
-                    var snapshot = future.get(20, TimeUnit.SECONDS);
+                    var overlapping = future.get(20, TimeUnit.SECONDS);
                     assertThat(snapshot.getGateway(gatewayId).orElseThrow().url())
                             .isEqualTo("https://example.invalid/mcp");
                     assertThat(snapshot.getTool(toolId).orElseThrow().description())
                             .isEqualTo("before");
                     var fresh = new JdbcGatewayToolSnapshotLoader(ds, cipher).load();
+                    // The read that straddled commit must discard the old gateway paired with the new tool.
+                    assertThat(overlapping.sameData(snapshot)).isFalse();
+                    assertThat(overlapping.sameData(fresh)).isTrue();
                     assertThat(fresh.getGateway(gatewayId).orElseThrow().url())
                             .isEqualTo("https://example.invalid/new");
                     assertThat(fresh.getTool(toolId).orElseThrow().description())
