@@ -278,6 +278,10 @@
                   <file>${project.basedir}/../LICENSES/third-party/netty-4.2.22.Final-quiche-LICENSE.txt</file>
                 </transformer>
                 <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/netty-4.2.22.Final-quic-rust.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/netty-4.2.22.Final-quic-rust.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
                   <resource>META-INF/clever/LICENSES/third-party/netty-4.2.22.Final-boringssl-LICENSE.txt</resource>
                   <file>${project.basedir}/../LICENSES/third-party/netty-4.2.22.Final-boringssl-LICENSE.txt</file>
                 </transformer>

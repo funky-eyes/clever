@@ -31,6 +31,7 @@ THIRD_PARTY_LEGAL_ENTRIES = (
     "LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt",
     "LICENSES/third-party/netty-4.2.22.Final-NOTICE.txt",
     "LICENSES/third-party/netty-4.2.22.Final-quiche-LICENSE.txt",
+    "LICENSES/third-party/netty-4.2.22.Final-quic-rust.txt",
     "LICENSES/third-party/netty-4.2.22.Final-boringssl-LICENSE.txt",
     "LICENSES/third-party/joni-2.2.6-LICENSE.txt",
     "LICENSES/third-party/jcodings-1.0.63-LICENSE.txt",
