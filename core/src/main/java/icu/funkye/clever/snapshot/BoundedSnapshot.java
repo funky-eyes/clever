@@ -39,7 +39,17 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
         }
     }
 
-    private record Value<T>(T data, long startedNanos, long startedMillis, boolean outageEligible) {}
+    // Eligibility may change without a new load. A successful reload may reuse both the same
+    // data and the same clock readings, so neither identifies the load invalidated by a reader.
+    private record Value<T>(T data, long startedNanos, long startedMillis, boolean outageEligible, Object loadId) {
+        Value(T data, long startedNanos, long startedMillis) {
+            this(data, startedNanos, startedMillis, false, new Object());
+        }
+
+        Value<T> withOutageEligibility(boolean eligible) {
+            return new Value<>(data, startedNanos, startedMillis, eligible, loadId);
+        }
+    }
 
     private final SnapshotLoader<T> loader;
     private final BiPredicate<T, T> equivalent;
@@ -52,7 +62,7 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
     private final AtomicLong latestWallMillis = new AtomicLong(Long.MIN_VALUE);
     private final ScheduledExecutorService scheduler;
     private final AtomicReference<Value<T>> current = new AtomicReference<>();
-    private final Value<T> closedValue = new Value<>(null, 0, 0, false);
+    private final Value<T> closedValue = new Value<>(null, 0, 0);
     private final AtomicBoolean refreshing = new AtomicBoolean();
     private final AtomicBoolean started = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -216,19 +226,22 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
         if (closed.get() || value == null) {
             throw new SnapshotUnavailableException();
         }
-        long wallMillis = wallClock.getAsLong();
-        // Another reader may have sampled a later millisecond while this thread was descheduled.
-        // Resample once before treating that ordering as an actual backwards clock adjustment.
-        boolean wallObserved = observeWallTime(wallMillis);
-        if (!wallObserved) {
-            wallMillis = wallClock.getAsLong();
-            wallObserved = observeWallTime(wallMillis);
-        }
-        if (!wallObserved || servingAgeExpired(value, ticker.getAsLong(), wallMillis)) {
-            current.compareAndSet(value, null);
+        if (!observeWallTime()) {
+            current.updateAndGet(latest -> latest != null && latest.loadId() == value.loadId() ? null : latest);
             throw new SnapshotUnavailableException();
         }
-        return value.data();
+        // A refresh can change the outage allowance and then renew the same data. Give each
+        // version its own age check, never applying an earlier tick to a later publication.
+        for (int attempt = 0; attempt < 3; attempt++) {
+            Value<T> latest = current.get();
+            if (latest == null || latest.data() != value.data()) break;
+            boolean expired = servingAgeExpired(latest, ticker.getAsLong(), latestWallMillis.get());
+            if (current.get() != latest) continue;
+            if (!expired) return latest.data();
+            current.compareAndSet(latest, null);
+            break;
+        }
+        throw new SnapshotUnavailableException();
     }
 
     /** Number of failed or excessively slow refreshes, without exception contents. */
@@ -240,13 +253,9 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
     void refresh() {
         if (closed.get() || !refreshing.compareAndSet(false, true)) return;
         try {
+            long floor = latestWallMillis.get();
             long startedMillis = wallClock.getAsLong();
-            boolean wallObserved = observeWallTime(startedMillis);
-            if (!wallObserved) {
-                startedMillis = wallClock.getAsLong();
-                wallObserved = observeWallTime(startedMillis);
-            }
-            if (!wallObserved) {
+            if (!observeWallTime(floor, startedMillis)) {
                 recordFailure(false);
                 return;
             }
@@ -257,18 +266,14 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
             while (!closed.get()) {
                 Value<T> previous = current.get();
                 if (previous == closedValue) return;
-                long completedMillis = wallClock.getAsLong();
-                boolean completedObserved = observeWallTime(completedMillis);
-                if (!completedObserved) {
-                    completedMillis = wallClock.getAsLong();
-                    completedObserved = observeWallTime(completedMillis);
-                }
+                boolean completedObserved = observeWallTime();
+                long completedMillis = latestWallMillis.get();
                 if (!completedObserved || expired(startedNanos, startedMillis, ticker.getAsLong(), completedMillis)) {
                     if (!closed.get()) recordFailure(completedObserved);
                     return;
                 }
                 if (equivalent == null) {
-                    if (current.compareAndSet(previous, new Value<>(value, startedNanos, startedMillis, false))) {
+                    if (current.compareAndSet(previous, new Value<>(value, startedNanos, startedMillis))) {
                         if (failed.getAndSet(false)) LOG.info("Snapshot refresh recovered");
                         return;
                     }
@@ -280,12 +285,8 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
                         && equivalent.test(previous.data(), value);
                 // Equality may be O(N); neither the new candidate nor the old instance
                 // may expire while comparison runs. Always age from the new load start.
-                long publishMillis = wallClock.getAsLong();
-                boolean publishObserved = observeWallTime(publishMillis);
-                if (!publishObserved) {
-                    publishMillis = wallClock.getAsLong();
-                    publishObserved = observeWallTime(publishMillis);
-                }
+                boolean publishObserved = observeWallTime();
+                long publishMillis = latestWallMillis.get();
                 long publishNanos = ticker.getAsLong();
                 if (!publishObserved || expired(startedNanos, startedMillis, publishNanos, publishMillis)) {
                     if (!closed.get()) recordFailure(false);
@@ -304,12 +305,8 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
                             ? previous.data()
                             : null;
                     preparePublication.accept(predecessor, value);
-                    long preparedMillis = wallClock.getAsLong();
-                    boolean preparedObserved = observeWallTime(preparedMillis);
-                    if (!preparedObserved) {
-                        preparedMillis = wallClock.getAsLong();
-                        preparedObserved = observeWallTime(preparedMillis);
-                    }
+                    boolean preparedObserved = observeWallTime();
+                    long preparedMillis = latestWallMillis.get();
                     long preparedNanos = ticker.getAsLong();
                     if (!preparedObserved || expired(startedNanos, startedMillis, preparedNanos, preparedMillis)) {
                         if (!closed.get()) recordFailure(false);
@@ -323,7 +320,7 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
                     }
                 }
                 if (current.compareAndSet(
-                        previous, new Value<>(reuse ? previous.data() : value, startedNanos, startedMillis, false))) {
+                        previous, new Value<>(reuse ? previous.data() : value, startedNanos, startedMillis))) {
                     if (failed.getAndSet(false)) LOG.info("Snapshot refresh recovered");
                     return;
                 }
@@ -363,7 +360,7 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
         current.updateAndGet(
                 previous -> previous == null || previous == closedValue || previous.outageEligible() == eligible
                         ? previous
-                        : new Value<>(previous.data(), previous.startedNanos(), previous.startedMillis(), eligible));
+                        : previous.withOutageEligibility(eligible));
     }
 
     private void recordFailure(boolean databaseUnavailable) {
@@ -381,8 +378,24 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
         }
     }
 
-    private boolean observeWallTime(long now) {
-        return observeWallTime(latestWallMillis, now, latestWallMillis.get());
+    private boolean observeWallTime() {
+        long floor = latestWallMillis.get();
+        return observeWallTime(floor, wallClock.getAsLong());
+    }
+
+    private boolean observeWallTime(long floor, long sample) {
+        // Only a maximum observed before sampling establishes an ordering with this clock read.
+        if (sample < floor) return false;
+        if (observeWallTime(latestWallMillis, sample, latestWallMillis.get())) return true;
+
+        // A concurrent reader advanced the maximum. Verify once against the new floor.
+        long retryFloor = latestWallMillis.get();
+        long retry = wallClock.getAsLong();
+        if (retry < retryFloor) return false;
+        // A second overtake is harmless. Age checks use the latest maximum, while refresh
+        // always retains the first sample as its start so contention cannot extend the deadline.
+        observeWallTime(latestWallMillis, retry, retryFloor);
+        return true;
     }
 
     /** @return true when the sample was accepted, false when it is behind the observed maximum */
