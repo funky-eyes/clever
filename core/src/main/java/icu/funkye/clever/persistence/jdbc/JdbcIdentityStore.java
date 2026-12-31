@@ -332,7 +332,9 @@ public final class JdbcIdentityStore implements IdentityStore {
     public List<TeamMemberRecord> addTeamMembers(String teamId, List<MemberSeed> members) throws Exception {
         if (members == null || members.isEmpty()) throw new IllegalArgumentException("members must not be empty");
         return inTransaction(connection -> {
-            requireTeam(connection, teamId);
+            // A later new membership takes the team FK. Lock the parent before any existing
+            // member to match protected removals and administrator handoffs.
+            lockTeamForAdminMutation(connection, teamId);
             var affectedUserIds = addSeeds(connection, teamId, members);
             List<TeamMemberRecord> affected = new ArrayList<>();
             for (TeamMemberRecord member : listMembers(connection, teamId)) {

@@ -115,7 +115,7 @@ final class JdbcLlmQuotaPolicies {
         try (var connection = db.getConnection()) {
             JdbcLlmQuotaStore.transaction(connection);
             try {
-                JdbcLlmQuotaStore.prepareQuotaScope(connection, team);
+                JdbcLlmRegistry.prepareWriteScope(connection, team);
                 lockScope(connection, team);
                 T result = mutation.apply(connection);
                 connection.commit();

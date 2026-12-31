@@ -86,6 +86,154 @@ class JdbcLlmAccountingConcurrencyTest {
         external(StandardDatabaseDialect.MYSQL, "MYSQL");
     }
 
+    private static void mixedMembersDuringAdminRemoval(DataSource db) throws Exception {
+        var identities = new JdbcIdentityStore(db);
+        identities.ensureBuiltInRoles();
+        var ids = new ArrayList<String>();
+        for (int i = 0; i < 3; i++) {
+            var user = identities.createUser("mixed-" + UUID.randomUUID(), null, null, "hash", false, List.of());
+            ids.add(user.id());
+        }
+        ids.sort(String::compareTo);
+        String admin = ids.get(0), newcomer = ids.get(1), backup = ids.get(2);
+        String team = identities
+                .createTeam(
+                        "mixed-" + UUID.randomUUID(),
+                        "",
+                        admin,
+                        List.of(new icu.funkye.clever.auth.MemberSeed(backup, "team_admin")))
+                .id();
+        // The lower ID is already a member. Its duplicate INSERT rolls back to a savepoint
+        // before the new member's FK can take a key-share lock on the team.
+        var batch = List.of(
+                new icu.funkye.clever.auth.MemberSeed(newcomer, "developer"),
+                new icu.funkye.clever.auth.MemberSeed(admin, "viewer"));
+        var lockedMember = new CountDownLatch(1);
+        var removing = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var writer = new JdbcIdentityStore(wrap(db, (sql, phase) -> {
+            if (phase.equals("after") && sql.contains("FROM clever_team_member") && sql.contains("FOR UPDATE")) {
+                lockedMember.countDown();
+                await(resume);
+            }
+        }));
+        var remover = new JdbcIdentityStore(wrap(db, (sql, phase) -> {
+            if (phase.equals("before") && sql.contains("FROM clever_team WHERE id=? FOR UPDATE")) removing.countDown();
+        }));
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var added = pool.submit(() -> writer.addTeamMembers(team, batch));
+            try {
+                await(lockedMember);
+                // Probe before the remover starts so only the additive transaction can block NOWAIT.
+                assertLocked(db, "SELECT id FROM clever_team WHERE id=? FOR UPDATE NOWAIT", team);
+                var removed = pool.submit(() -> remover.removeTeamMemberPreservingAdmin(team, admin));
+                await(removing);
+                resume.countDown();
+                assertThat(added.get(10, TimeUnit.SECONDS))
+                        .extracting(member -> member.userId() + ":" + member.role())
+                        .containsExactlyInAnyOrder(admin + ":team_admin", newcomer + ":developer");
+                assertThat(removed.get(10, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                resume.countDown();
+            }
+        }
+        assertThat(identities.listTeamMembers(team))
+                .extracting(member -> member.userId() + ":" + member.role())
+                .containsExactlyInAnyOrder(backup + ":team_admin", newcomer + ":developer");
+    }
+
+    private static void registryWriteDuringDirectAdmission(DataSource db, boolean grant) throws Exception {
+        var team = new JdbcIdentityStore(db)
+                .createTeam("routed-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        var cipher = SecretCipher.fromBase64(Optional.empty());
+        var catalog = new JdbcLlmRegistry(db, cipher);
+        var model = transientModel(team);
+        String candidate = UUID.randomUUID().toString();
+        String provider = UUID.randomUUID().toString();
+        if (grant) {
+            catalog.createProvider(
+                    new LlmRegistry.Provider(
+                            provider,
+                            LlmRegistry.PLATFORM,
+                            "p-" + provider,
+                            "https://example.invalid/v1",
+                            "openai",
+                            true,
+                            false,
+                            0),
+                    null);
+            catalog.createModel(new LlmRegistry.Model(
+                    candidate, LlmRegistry.PLATFORM, "m-" + candidate, provider, "wire", true, 0));
+            assertThatThrownBy(() -> catalog.grantModel(candidate, LlmRegistry.PLATFORM))
+                    .isInstanceOf(java.util.NoSuchElementException.class);
+        }
+        var policy = new JdbcLlmQuotaPolicies(db)
+                .create(
+                        team,
+                        LlmQuotaPolicy.fromJson(
+                                """
+                {"name":"routed","group_by":"team","window":"day","max_requests":3}
+                """));
+        var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        // The direct API serializes enabled rate policies on the scope, then reserves spend on the team.
+        var scopeHeld = new CountDownLatch(1);
+        var registryAtScope = new CountDownLatch(1);
+        var usage = new JdbcLlmUsageStore(wrap(db, (sql, phase) -> {
+            if (phase.equals("after") && sql.contains("FROM clever_llm_scope") && sql.contains("FOR UPDATE")) {
+                scopeHeld.countDown();
+                await(registryAtScope);
+            }
+        }));
+        var writer = new JdbcLlmRegistry(
+                wrap(db, (sql, phase) -> {
+                    if (phase.equals("before")
+                            && (sql.stripLeading().startsWith("INSERT INTO clever_llm_scope")
+                                    || sql.stripLeading()
+                                            .startsWith(
+                                                    grant
+                                                            ? "INSERT INTO clever_llm_model"
+                                                            : "INSERT INTO clever_llm_provider"))) {
+                        registryAtScope.countDown();
+                    }
+                }),
+                cipher);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var admission = executor.submit(() -> usage.beginRoutedAdmission(
+                    key, "caller", model, false, System.currentTimeMillis(), 60_000, false, null, null));
+            try {
+                await(scopeHeld);
+                var registration = executor.submit(() -> {
+                    if (grant) writer.grantModel(candidate, team);
+                    else
+                        writer.createProvider(
+                                new LlmRegistry.Provider(
+                                        provider,
+                                        team,
+                                        "p-" + provider,
+                                        "https://example.invalid/v1",
+                                        "openai",
+                                        true,
+                                        false,
+                                        0),
+                                null);
+                    return true;
+                });
+                assertThat(admission.get(12, TimeUnit.SECONDS).admitted()).isTrue();
+                assertThat(registration.get(12, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                registryAtScope.countDown();
+            }
+        }
+        assertRows(db, "clever_llm_usage", "request_id", key.requestId(), 1);
+        assertRows(db, "clever_llm_rate_counter", "policy_id", policy.id(), 1);
+        if (grant)
+            assertThat(catalog.models(team, "", 10))
+                    .extracting(LlmRegistry.Model::catalogModelId)
+                    .containsExactly(candidate);
+        else assertThat(catalog.provider(team, provider)).isPresent();
+    }
+
     private static void policyDuringDeferredBatch(DataSource db, boolean delete) throws Exception {
         String team = new JdbcIdentityStore(db)
                 .createTeam("batch-rate-" + UUID.randomUUID(), "", null, List.of())
@@ -1455,6 +1603,7 @@ class JdbcLlmAccountingConcurrencyTest {
                 checkLockedTeamBudget(db, dialect == StandardDatabaseDialect.POSTGRESQL);
             }
             if (dialect == StandardDatabaseDialect.POSTGRESQL) {
+                mixedMembersDuringAdminRemoval(db);
                 policyDuringDeferredBatch(db, false);
                 policyDuringDeferredBatch(db, true);
                 PostgresLlmBudgetGuardScenario.verify(db);
@@ -1470,6 +1619,8 @@ class JdbcLlmAccountingConcurrencyTest {
                     checkLockedTeamBudget(peer, true);
                 }
             }
+            registryWriteDuringDirectAdmission(db, true);
+            registryWriteDuringDirectAdmission(db, false);
             checkScopeInitialization(db);
             checkPolicyScopeOwnership(db);
             checkPolicyMemberLocks(db, dialect);

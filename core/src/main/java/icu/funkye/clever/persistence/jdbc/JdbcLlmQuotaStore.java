@@ -50,7 +50,7 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         try (var c = db.getConnection()) {
             transaction(c);
             try {
-                prepareQuotaScope(c, team);
+                JdbcLlmRegistry.prepareWriteScope(c, team);
                 checkTarget(c, team, scope, id, true);
                 String sql = expected == 0
                         ? """
@@ -106,35 +106,6 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
     @Override
     public void deletePolicy(String team, String id, long expected) throws SQLException {
         policies.delete(team, id, expected);
-    }
-
-    /**
-     * First operation in a quota write. Deferred accounting takes the team lock after its
-     * quota and usage rows, so an editor must not hold the parent while waiting on either.
-     */
-    static void prepareQuotaScope(Connection c, String team) throws SQLException {
-        if (LlmRegistry.PLATFORM.equals(team) || existingTeamScope(c, team)) return;
-        if (JdbcLlmRegistry.ensureTeamScope(c, team)) return;
-        // Another creator won. No mutation has run, release the initialization lock before proceeding.
-        c.rollback();
-        if (!existingTeamScope(c, team)) throw new NoSuchElementException();
-    }
-
-    private static boolean existingTeamScope(Connection c, String team) throws SQLException {
-        try (var s = c.prepareStatement(
-                """
-                SELECT s.id,s.team_id,t.id FROM clever_llm_scope s
-                LEFT JOIN clever_team t ON t.id=s.team_id WHERE s.id=?
-                """)) {
-            s.setString(1, team);
-            try (var rows = s.executeQuery()) {
-                if (!rows.next()) return false;
-                if (!team.equals(rows.getString(1))
-                        || !team.equals(rows.getString(2))
-                        || !team.equals(rows.getString(3))) throw new NoSuchElementException();
-                return true;
-            }
-        }
     }
 
     static String checkTarget(Connection c, String team, Scope scope, String id, boolean lock) throws SQLException {
