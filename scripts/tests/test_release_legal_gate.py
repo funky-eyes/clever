@@ -292,6 +292,8 @@ class BundledRuntimeAttributionTest(unittest.TestCase):
         originals = {
             "joni-2.2.6-LICENSE.txt":
                 "cd6c90a4a6f514d1e797f090839d0fc553b61ff032037ec1cd94ab437ba68159",
+            "netty-4.2.22.Final-quic-rust.txt":
+                "4bab85d08e6963c3e18684185d53cff61d51a1e4b4d520f4dd2996ba2ecc3ce6",
             "jcodings-1.0.63-LICENSE.txt":
                 "5d3d477f7450dc6abb60ede67707f3365836cb4caf914f63d0c2baa3a5e7764e",
             "animal-sniffer-annotations-1.27-LICENSE.txt":
@@ -396,6 +398,30 @@ class GrpcNettyUpstreamNoticeRetentionTest(unittest.TestCase):
 
 class NettyQuicNativeLicenseRetentionTest(unittest.TestCase):
     """Binary-linked QUIC components keep independent terms and disclaimers."""
+
+    def test_quic_rust_attributions_retain_original_license_bytes(self):
+        root = Path(__file__).resolve().parents[2]
+        name = "LICENSES/third-party/netty-4.2.22.Final-quic-rust.txt"
+        notices = (root / name).read_bytes()
+        sections = notices.split(b"\n" + b"=" * 72 + b"\n")[1:]
+        members = []
+        for section in sections:
+            header, original = section.split(b"\n\n", 1)
+            with self.subTest(source=header.splitlines()[0]):
+                expected = header.splitlines()[-1].removeprefix(b"Text SHA-256: ")
+                self.assertEqual(hashlib.sha256(original).hexdigest(), expected.decode("ascii"))
+            members.extend(line.strip() for line in header.splitlines() if b"Member: " in line)
+        self.assertIn(b"Member: bytes-1.12.2/LICENSE", members)
+        self.assertIn(b"Member: slab-0.4.12/LICENSE", members)
+        self.assertIn(b"Member: libm-0.2.16/LICENSE.txt", members)
+        self.assertIn(b"Member: zmij-1.0.23/LICENSE-MIT", members)
+        self.assertIn(b"Member: either-1.8.0/LICENSE-MIT", members)
+        self.assertIn(b"Rust Project / LICENSES/Unicode-3.0.txt", sections[2])
+        self.assertIn(b"Copyright 2014 Alex Crichton", notices)
+        self.assertIn(b"Copyright 2019 The Crossbeam Project Developers", notices)
+        self.assertEqual(len(sections), 19)  # 16 distinct crate texts and three Rust Project files
+        self.assertEqual(len(members), 29)
+        self.assertEqual(len(set(members)), 29)
 
     def test_upstream_quiche_and_boringssl_terms_are_version_bound(self):
         root = Path(__file__).resolve().parents[2]

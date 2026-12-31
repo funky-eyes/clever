@@ -208,6 +208,35 @@ Jackson, and frontend Vite/Ant Design assets against their original
 licenses before declaring this gate complete. It does not establish that
 all gRPC/Jackson/native/GUI components or GPL/MySQL grants are satisfied.
 
+**Rust in the Netty QUIC binaries.** The
+[Rust notices](../LICENSES/third-party/netty-4.2.22.Final-quic-rust.txt)
+preserve the MIT option and any additional notices in the listed files.
+The five Netty 4.2.22.Final QUIC libraries in the reviewed JVM JAR contained
+source paths for 14 registry crate versions and 11 Rust library dependency
+versions across platforms. These include bytes 1.12.2, slab 0.4.12,
+libm 0.2.16 and zmij 1.0.23. Build paths are attribution leads. They do
+not prove reachability or provide a complete list of linked code.
+
+[Netty's native build](https://github.com/netty/netty/blob/netty-4.2.22.Final/codec-native-quic/pom.xml)
+pins [Quiche](https://github.com/cloudflare/quiche/tree/7ccccc7b7f4bd4ec6bc70219fdbe491024f5cb0b)
+but the upstream tree does not pin a Cargo.lock for this build. Separate
+symbol evidence adds adler2 and object versions matched to the Rust library
+lockfiles. For serde and either, the notice labels reference sources without
+asserting exact linked versions. The 13 inspected either releases from
+1.8.0 through 1.19.0 share the same LICENSE-MIT bytes.
+
+For a new build, inspect every emitted QUIC library, including non-Linux
+classifiers. Match registry archives to the crates.io index checksum and
+Rust library dependencies to the relevant Rust revision's `library/Cargo.lock`.
+For each URL in the notices, extract the named member without normalizing
+its bytes and compare its SHA-256 with the following text digest. Identical
+texts share one copy. Compare Rust's COPYRIGHT, LICENSE-MIT and
+LICENSES/Unicode-3.0.txt with each of the three recorded revisions. Check
+REUSE.toml for file-level terms, including Unicode tables and the backtrace
+and mpmc credits in the standard library. Revisit newly linked components
+and any additional file-level terms before updating the regression digest.
+Verify the resulting notice in the shaded JAR and both archive formats.
+
 **JVM MySQL redistribution boundary:** The Maven Shade configuration excludes
 `com.mysql:mysql-connector-j` from `clever-core.jar`. Runtime MySQL support
 instead uses an independently obtained Connector/J 9.7.0 JAR placed by the

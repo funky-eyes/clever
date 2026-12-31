@@ -65,6 +65,9 @@ The Netty native QUIC linkage additionally retains Quiche's separate BSD-2-Claus
 copyright/conditions/disclaimer and the upstream BoringSSL license notices at
 LICENSES/third-party/netty-4.2.22.Final-quiche-LICENSE.txt and
 LICENSES/third-party/netty-4.2.22.Final-boringssl-LICENSE.txt.
+For the native QUIC libraries, additional Rust Project and crate notices
+(including bytes, slab, libm and zmij) are preserved in
+LICENSES/third-party/netty-4.2.22.Final-quic-rust.txt.
 Gson and Error Prone Annotations use Apache-2.0.
 Other dependency requirements remain separate.
 
@@ -123,6 +126,10 @@ Corresponding upstream sources for the distributed Java classes are available at
 https://repo.maven.apache.org/maven2/com/h2database/h2/2.4.240/h2-2.4.240-sources.jar
 https://repo.maven.apache.org/maven2/ch/qos/logback/logback-core/1.5.18/logback-core-1.5.18-sources.jar
 https://repo.maven.apache.org/maven2/ch/qos/logback/logback-classic/1.5.18/logback-classic-1.5.18-sources.jar
+The matching upstream trees include the build files and resources such as
+the H2 web console assets that are absent from the Java source JAR:
+https://github.com/h2database/h2database/tree/c8eb81be7a30786b7534377a7e475bdaa08aeeb8
+https://github.com/qos-ch/logback/tree/b2a02f065379a9b1ba5ff837fc08913b744774bc
 
 Generated JavaScript helpers in the console retain the following MIT
 credits separately from the application modules. The console license

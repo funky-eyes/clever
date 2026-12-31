@@ -184,6 +184,7 @@ def expected_files(runtime: str, version: str, platform: str, sha: str, tree: st
                  "grpc-java-1.83.1-NOTICE.txt",
                  "netty-4.2.22.Final-NOTICE.txt",
                  "netty-4.2.22.Final-quiche-LICENSE.txt",
+                 "netty-4.2.22.Final-quic-rust.txt",
                  "joni-2.2.6-LICENSE.txt",
                  "jcodings-1.0.63-LICENSE.txt",
                  "animal-sniffer-annotations-1.27-LICENSE.txt",
