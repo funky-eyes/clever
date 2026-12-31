@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.TreeSet;
 import java.util.UUID;
 
 final class JdbcLlmQuotaPolicies {
@@ -114,7 +115,7 @@ final class JdbcLlmQuotaPolicies {
         try (var connection = db.getConnection()) {
             JdbcLlmQuotaStore.transaction(connection);
             try {
-                if (!LlmRegistry.PLATFORM.equals(team)) JdbcLlmRegistry.ensureTeamScope(connection, team);
+                JdbcLlmRegistry.prepareWriteScope(connection, team);
                 lockScope(connection, team);
                 T result = mutation.apply(connection);
                 connection.commit();
@@ -134,11 +135,9 @@ final class JdbcLlmQuotaPolicies {
         checkSelector(connection, team, Scope.CALLER, previous.callerId(), next.callerId());
         checkSelector(connection, team, Scope.MODEL, previous.modelId(), next.modelId());
         checkSelector(connection, team, Scope.TARGET, previous.providerId(), next.providerId());
+        var members = new TreeSet<String>();
         String member = definition.memberId();
-        if (member != null && (current == null || !member.equals(current.memberId()))) {
-            if (LlmRegistry.PLATFORM.equals(team)) throw new NoSuchElementException();
-            JdbcLlmConditionalBudgets.verifyMember(connection, team, member);
-        }
+        if (member != null && (current == null || !member.equals(current.memberId()))) members.add(member);
         for (var reference : definition.conditions().references()) {
             if (current != null && current.conditions().references().contains(reference)) continue;
             var id = reference.id();
@@ -146,14 +145,24 @@ final class JdbcLlmQuotaPolicies {
                 case "caller" -> checkSelector(connection, team, Scope.CALLER, null, id);
                 case "model" -> checkSelector(connection, team, Scope.MODEL, null, id);
                 case "provider" -> checkSelector(connection, team, Scope.TARGET, null, id);
-                case "member" -> {
-                    if (LlmRegistry.PLATFORM.equals(team)) throw new NoSuchElementException();
-                    JdbcLlmConditionalBudgets.verifyMember(connection, team, id);
-                }
+                case "member" -> members.add(id);
                 case "team" -> {
                     if (!team.equals(id)) throw new NoSuchElementException();
                 }
                 default -> throw new NoSuchElementException();
+            }
+        }
+        if (members.isEmpty()) return;
+        if (LlmRegistry.PLATFORM.equals(team)) throw new NoSuchElementException();
+        // Lock newly selected memberships through commit, in the same order as admin transfers.
+        try (var statement = connection.prepareStatement(
+                "SELECT user_id FROM clever_team_member WHERE team_id=? AND user_id=? FOR UPDATE")) {
+            statement.setString(1, team);
+            for (var id : members) {
+                statement.setString(2, id);
+                try (var rows = statement.executeQuery()) {
+                    if (!rows.next() || !id.equals(rows.getString(1))) throw new NoSuchElementException();
+                }
             }
         }
     }
@@ -196,10 +205,13 @@ final class JdbcLlmQuotaPolicies {
     }
 
     private static void lockScope(Connection connection, String team) throws SQLException {
-        try (var statement = connection.prepareStatement("SELECT id FROM clever_llm_scope WHERE id=? FOR UPDATE")) {
+        try (var statement =
+                connection.prepareStatement("SELECT id,team_id FROM clever_llm_scope WHERE id=? FOR UPDATE")) {
             statement.setString(1, team);
             try (var rows = statement.executeQuery()) {
                 if (!rows.next() || !team.equals(rows.getString(1))) throw new SQLException("Missing LLM quota scope");
+                String owner = LlmRegistry.PLATFORM.equals(team) ? null : team;
+                if (!Objects.equals(owner, rows.getString(2))) throw new NoSuchElementException();
             }
         }
     }

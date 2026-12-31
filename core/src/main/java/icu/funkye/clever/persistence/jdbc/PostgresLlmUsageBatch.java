@@ -101,9 +101,11 @@ final class PostgresLlmUsageBatch {
                 var quotas = new PostgresLlmQuotaBatch(metered ? JdbcLlmQuotaStore.now(c) : 0);
                 if (metered) {
                     for (var charge : charges) quotas.add(charge.attempt());
-                    quotas.apply(c);
+                    quotas.applyQuotas(c);
                 }
+                // As in single settlement, acquire the scope FK before any conditional policy lock.
                 insertUsage(c, charges, clock, quotas);
+                if (metered) quotas.applyRates(c);
                 insertSpend(c, charges);
             }
             if (!explanations.isEmpty()) insertExplanations(c, explanations, clock);

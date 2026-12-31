@@ -783,6 +783,22 @@ class JdbcLlmBatchTest {
     }
 
     @Test
+    void meteredBatchLocksScopeBeforeCurrentRatesAndSkipsNoncurrentRates() throws Exception {
+        var base = receipt("a", 1);
+        var day = LlmQuotaPolicy.Window.DAY;
+        for (boolean current : List.of(true, false)) {
+            var db = new BatchScript();
+            long slot = day.slot(1) + (current ? 0 : 1);
+            var rate = new JdbcLlmQuotaSnapshot.DeferredRate("policy", 1, "a".repeat(64), day, slot);
+            var event = metered(base.model(), base.pricing(), 1, List.of(rate));
+            assertThat(db.store.recordBatch(List.of(event))).isTrue();
+            if (current) assertThat(db.writes).containsExactly("quota", "usage", "rate", "spend");
+            else assertThat(db.writes).containsExactly("quota", "usage", "spend");
+            assertThat(db.transactions).containsExactly("commit");
+        }
+    }
+
+    @Test
     void batchSqlGroupsOnlyWarmSubjectsAndRebuildsOnlyTheMissingTeam() throws Exception {
         var db = new BatchScript();
         db.teams = new Object[][] {{"a"}, {"b"}};
@@ -896,6 +912,7 @@ class JdbcLlmBatchTest {
         int resultCount = 3;
         int connections;
         final List<String> transactions = new ArrayList<>();
+        final List<String> writes = new ArrayList<>();
         final List<List<Object>> deltas = new ArrayList<>();
         final List<Object> locks = new ArrayList<>();
         final List<Object> rebuilt = new ArrayList<>();
@@ -942,6 +959,11 @@ class JdbcLlmBatchTest {
                     transactions.add(name);
                     yield null;
                 }
+                case "createStatement" ->
+                    jdbc(java.sql.Statement.class, (method, ignored) -> {
+                        if (!method.equals("executeQuery")) throw new AssertionError(method);
+                        return rows(new Object[][] {{1L}});
+                    });
                 case "prepareStatement" -> prepare(((String) args[0]).strip());
                 default -> throw new AssertionError(name);
             };
@@ -979,6 +1001,10 @@ class JdbcLlmBatchTest {
                     case "getMoreResults" -> result.incrementAndGet() < resultCount;
                     case "getResultSet" -> rows(new Object[][][] {teams, policies, scopes}[result.get()]);
                     case "executeQuery" -> {
+                        if (sql.contains("UPDATE clever_llm_quota ")) {
+                            writes.add("quota");
+                            yield rows(new Object[][] {});
+                        }
                         if (sql.startsWith("SELECT COALESCE"))
                             yield rows(new Object[][] {{BigDecimal.TEN, BigDecimal.ONE, 0L, 0L}});
                         assertThat(sql)
@@ -987,8 +1013,18 @@ class JdbcLlmBatchTest {
                         yield rows(new Object[][] {{"a"}});
                     }
                     case "executeUpdate" -> {
-                        if (sql.startsWith("INSERT INTO clever_llm_usage")) yield values.size() / 30;
-                        if (sql.startsWith("INSERT INTO clever_llm_spend")) yield values.size() / 13;
+                        if (sql.startsWith("INSERT INTO clever_llm_usage")) {
+                            writes.add("usage");
+                            yield values.size() / 30;
+                        }
+                        if (sql.contains("INSERT INTO clever_llm_rate_counter")) {
+                            writes.add("rate");
+                            yield 1;
+                        }
+                        if (sql.startsWith("INSERT INTO clever_llm_spend")) {
+                            writes.add("spend");
+                            yield values.size() / 13;
+                        }
                         if (sql.startsWith("INSERT INTO clever_llm_budget_balance")) rebuilt.addAll(values);
                         else if (!sql.startsWith("UPDATE clever_llm_team_budget")
                                 && !sql.startsWith("INSERT INTO clever_llm_route_explanation"))

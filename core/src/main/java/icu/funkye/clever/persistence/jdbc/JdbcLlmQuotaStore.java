@@ -50,7 +50,7 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         try (var c = db.getConnection()) {
             transaction(c);
             try {
-                if (!LlmRegistry.PLATFORM.equals(team)) JdbcLlmRegistry.ensureTeamScope(c, team);
+                JdbcLlmRegistry.prepareWriteScope(c, team);
                 checkTarget(c, team, scope, id, true);
                 String sql = expected == 0
                         ? """

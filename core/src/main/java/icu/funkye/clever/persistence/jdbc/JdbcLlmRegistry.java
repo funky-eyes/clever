@@ -261,7 +261,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         try (Connection c = db.getConnection()) {
             c.setAutoCommit(false);
             try {
-                if (!PLATFORM.equals(p.teamId())) ensureTeamScope(c, p.teamId());
+                prepareWriteScope(c, p.teamId());
                 try (var s = prepare(
                         c,
                         """
@@ -709,7 +709,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         try (Connection c = db.getConnection()) {
             c.setAutoCommit(false);
             try {
-                ensureTeamScope(c, team);
+                if (PLATFORM.equals(team)) throw new NoSuchElementException();
+                prepareWriteScope(c, team);
                 try (var s = prepare(
                         c,
                         """
@@ -751,7 +752,37 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 limit);
     }
 
-    static void ensureTeamScope(Connection c, String team) throws SQLException {
+    /**
+     * Call only as the first operation in a registry or quota write. Direct admission and
+     * deferred settlement take the team lock after scope or quota rows. Reuse an existing
+     * scope without holding its parent while waiting for those rows.
+     */
+    static void prepareWriteScope(Connection c, String team) throws SQLException {
+        if (PLATFORM.equals(team) || existingTeamScope(c, team)) return;
+        if (ensureTeamScope(c, team)) return;
+        // Another creator won. No mutation has run, release the initialization lock before proceeding.
+        c.rollback();
+        if (!existingTeamScope(c, team)) throw new NoSuchElementException();
+    }
+
+    private static boolean existingTeamScope(Connection c, String team) throws SQLException {
+        try (var s = c.prepareStatement(
+                """
+                SELECT s.id,s.team_id,t.id FROM clever_llm_scope s
+                LEFT JOIN clever_team t ON t.id=s.team_id WHERE s.id=?
+                """)) {
+            s.setString(1, team);
+            try (var rows = s.executeQuery()) {
+                if (!rows.next()) return false;
+                if (!team.equals(rows.getString(1))
+                        || !team.equals(rows.getString(2))
+                        || !team.equals(rows.getString(3))) throw new NoSuchElementException();
+                return true;
+            }
+        }
+    }
+
+    static boolean ensureTeamScope(Connection c, String team) throws SQLException {
         try (var s = prepare(c, "SELECT id FROM clever_team WHERE id=? FOR UPDATE", team);
                 var r = s.executeQuery()) {
             if (!r.next() || !team.equals(r.getString(1))) throw new NoSuchElementException();
@@ -765,7 +796,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 team,
                 team,
                 team)) {
-            s.executeUpdate();
+            return s.executeUpdate() == 1;
         }
     }
 
