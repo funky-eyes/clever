@@ -90,6 +90,7 @@ class LlmCallerAccessContractTest {
     private static void exercise(StandardDatabaseDialect dialect, String url, String user, String password)
             throws Exception {
         HikariConfig pool = new HikariConfig();
+        pool.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
         pool.setJdbcUrl(url);
         pool.setUsername(user);
         pool.setPassword(password);

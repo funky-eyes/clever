@@ -185,11 +185,13 @@ class JdbcCompositeSnapshotCrossDatabaseTest {
         config.setUsername(user);
         config.setPassword(password);
         config.setMaximumPoolSize(4);
+        config.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
         HikariConfig secondConfig = new HikariConfig();
         secondConfig.setJdbcUrl(url);
         secondConfig.setUsername(user);
         secondConfig.setPassword(password);
         secondConfig.setMaximumPoolSize(4);
+        secondConfig.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
         String gatewayId = UUID.randomUUID().toString();
         String localResourceId = UUID.randomUUID().toString();
         String localPromptId = UUID.randomUUID().toString();
@@ -496,43 +498,47 @@ class JdbcCompositeSnapshotCrossDatabaseTest {
                 } finally {
                     writeFinished.countDown();
                 }
-                var old = future.get(30, TimeUnit.SECONDS);
-                assertThat(old.catalog().getGateway(gatewayId).orElseThrow().url())
+                // The saved snapshot stays immutable. The overlapping read must discard the
+                // pre-commit gateway and publish the entire committed change, including revocation.
+                assertThat(initial.catalog().getGateway(gatewayId).orElseThrow().url())
                         .isEqualTo("https://example.invalid/old");
-                assertThat(old.authentication()
+                assertThat(initial.authentication()
                                 .authenticate(sessionClaims, now, false)
                                 .authenticated())
                         .isTrue();
-                assertThat(old.authentication()
+                assertThat(initial.authentication()
                                 .authenticate(roleClaims, now, false)
                                 .permissions())
                         .contains("tools.read");
-                assertThat(old.pluginPolicy().runtimeSnapshot().globallyEnabled())
+                assertThat(initial.pluginPolicy().runtimeSnapshot().globallyEnabled())
                         .isTrue();
-                assertThat(old.governancePolicy().globallyEmpty()).isTrue();
-                assertThat(old.resourcesAndPrompts()
+                assertThat(initial.governancePolicy().globallyEmpty()).isTrue();
+                assertThat(initial.resourcesAndPrompts()
                                 .getResource(resourceId)
                                 .orElseThrow()
                                 .description())
                         .isEqualTo("before");
-                assertThat(old.resourcesAndPrompts()
+                assertThat(initial.resourcesAndPrompts()
                                 .getPrompt(promptId)
                                 .orElseThrow()
                                 .description())
                         .isEqualTo("before");
-                assertThat(old.resourcesAndPrompts()
+                assertThat(initial.resourcesAndPrompts()
                                 .getLocalResource(localResourceId)
                                 .orElseThrow()
                                 .description())
                         .isEqualTo("before");
-                assertThat(old.resourcesAndPrompts()
+                assertThat(initial.resourcesAndPrompts()
                                 .getLocalPrompt(localPromptId)
                                 .orElseThrow()
                                 .description())
                         .isEqualTo("before");
 
-                // Separate datasource/pool represents another replica, not a different in-memory cache.
+                var overlapping = future.get(30, TimeUnit.SECONDS);
+                assertThat(overlapping.sameData(initial)).isFalse();
+
                 for (var fresh : List.of(
+                        overlapping,
                         secondLoader.load(),
                         new JdbcCompositeSnapshotLoader(first, cipher, caps, false, pluginCaps, governanceCaps, true)
                                 .load())) {
@@ -665,6 +671,8 @@ class JdbcCompositeSnapshotCrossDatabaseTest {
                             JdbcCompositeSnapshotCrossDatabaseTest.class.getClassLoader(),
                             new Class<?>[] {Connection.class},
                             (p, m, a) -> {
+                                if (m.getName().equals("setTransactionIsolation"))
+                                    throw new AssertionError("A snapshot must inherit the pool isolation");
                                 Object value = invoke(result, m, a);
                                 if (!m.getName().equals("prepareStatement")
                                         || a == null

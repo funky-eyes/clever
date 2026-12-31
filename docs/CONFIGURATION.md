@@ -99,7 +99,7 @@ Use your own stable JWT signing secret and initial administrator password, and p
 | --- | --- | --- |
 | Listener | `CLEVER_HOST`, `CLEVER_PORT` (6011), `CLEVER_HTTP3_PORT` (defaults to `CLEVER_PORT`), `CLEVER_HTTP3_ENABLED` | HTTP/1.1 and HTTP/2 use TCP; HTTP/3 uses UDP. Enable HTTP/3 only with configured TLS and expose both transports. Port 0 requests independent ephemeral TCP/UDP ports; choose a fixed port for same-number operation. Validate ALPN `h3` in smoke. |
 | TLS | `CLEVER_TLS_CERT`, `CLEVER_TLS_KEY`, `CLEVER_TCP_TLS_ENABLED` | TCP TLS defaults to enabled when a cert and key are configured. Explicitly set TCP TLS to false only for a cleartext TCP listener; HTTP/3 still requires the cert and key. |
-| Storage | `CLEVER_STORAGE_BACKEND`, `CLEVER_DB_DIALECT`, `CLEVER_DB_URL`, `CLEVER_DB_USER`, `CLEVER_DB_PASSWORD`, `CLEVER_DB_MAX_POOL_SIZE` | JDBC is built in; use least-privilege DB credentials |
+| Storage | `CLEVER_STORAGE_BACKEND`, `CLEVER_DB_DIALECT`, `CLEVER_DB_URL`, `CLEVER_DB_USER`, `CLEVER_DB_PASSWORD`, `CLEVER_DB_MAX_POOL_SIZE` | HikariCP sets `READ COMMITTED` when the pool creates connections on PostgreSQL, MySQL and H2. Use least-privilege DB credentials. |
 | Auth | `CLEVER_AUTH_REQUIRED` (true), `CLEVER_JWT_SECRET`, `CLEVER_BOOTSTRAP_ADMIN_USERNAME`, `CLEVER_BOOTSTRAP_ADMIN_PASSWORD` | Keep auth enabled and bootstrap credentials ephemeral/secret |
 | Encryption | `CLEVER_ENCRYPTION_KEY`, `CLEVER_EXPORT_SECRET` | AES-GCM secret-at-rest / encrypted export; required for sensitive Task journaling |
 | Outbound | `CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS`, `CLEVER_UPSTREAM_ALLOW_PRIVATE_NETWORKS` (false), `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` | Default deny private targets; allowlist only known services |
@@ -137,6 +137,19 @@ default to five seconds for MCP, LLM, file, job, video, governance and shadow sn
 An explicit `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` must be a positive integer no greater than
 the maximum age. If you set a maximum age below five seconds and omit the interval, the
 interval stays at one quarter of that age.
+
+The JDBC pool sets `READ COMMITTED` when creating connections. Business transactions inherit it.
+A background refresh compares two consecutive reads of authorization and routing data.
+Both reads and any retry use one expiry cutoff. Each request still checks credentials at
+request time. New logins do not block a refresh. Only sessions present and unchanged in both reads are
+published. A revoked or modified session, a permission change or a routing change requires
+another read. If the last two reads still disagree, the refresh fails and the previous
+snapshot keeps its original expiry. This adds background reads. A change reverted between
+reads can go undetected.
+
+Live LLM balances, counters and cooldowns come from the latest observation. A video job
+may advance to a newer revision while its owner and routing stay unchanged. A terminal
+job must remain unchanged. File bindings and event cursors must also match across reads.
 
 **MCP authorization upgrade.** With supported snapshots enabled, eligible MCP requests now
 default to `CLEVER_MCP_AUTHORIZATION_MODE=memory` (property `clever.mcp.authorization.mode`).

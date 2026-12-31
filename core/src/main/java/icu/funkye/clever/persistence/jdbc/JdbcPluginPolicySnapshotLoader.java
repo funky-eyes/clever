@@ -14,7 +14,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-/** Loads plugin runtime overrides and bindings on a caller-owned consistent transaction.
+/**
+ * Loads plugin runtime overrides and bindings in a caller-owned READ COMMITTED transaction.
+ * The composite loader validates the complete generation before publication.
  * Request handling may use nonempty bindings only when database-resolved target keys are present.
  * Agent policies requiring durable failure-triggered disable remain on the JDBC path.
  */
@@ -30,19 +32,13 @@ public final class JdbcPluginPolicySnapshotLoader {
     public static Snapshot load(Connection connection, Capabilities capabilities) throws Exception {
         Objects.requireNonNull(connection, "connection");
         Objects.requireNonNull(capabilities, "capabilities");
-        if (connection.getAutoCommit()) throw new IllegalArgumentException("A caller-owned transaction is required");
-        int isolation = connection.getTransactionIsolation();
-        boolean h2 = "H2".equalsIgnoreCase(connection.getMetaData().getDatabaseProductName());
-        if (isolation != Connection.TRANSACTION_SERIALIZABLE
-                && (h2 || isolation != Connection.TRANSACTION_REPEATABLE_READ)) {
-            throw new IllegalArgumentException("A consistent snapshot transaction is required");
-        }
+        JdbcSnapshotRead.requireTransaction(connection);
         PluginRuntimeStore.Snapshot runtime =
                 capabilities.runtime() ? JdbcPluginRuntimeStore.snapshot(connection) : null;
         List<ToolPluginBindingStore.Binding> tools = new ArrayList<>();
         if (capabilities.toolBindings()) {
             try (var statement = connection.prepareStatement(
-                            "SELECT id,team_id,tool_name,plugin_id,mode,priority,config_json,binding_reference_id,created_at,created_by,updated_at,updated_by,version FROM clever_tool_plugin_binding");
+                            "SELECT id,team_id,tool_name,plugin_id,mode,priority,config_json,binding_reference_id,created_at,created_by,updated_at,updated_by,version FROM clever_tool_plugin_binding ORDER BY id");
                     var rows = statement.executeQuery()) {
                 while (rows.next()) tools.add(JdbcToolPluginBindingStore.read(rows));
             }
@@ -50,7 +46,7 @@ public final class JdbcPluginPolicySnapshotLoader {
         List<A2AAgentPluginBindingStore.Binding> agents = new ArrayList<>();
         if (capabilities.agentBindings()) {
             try (var statement = connection.prepareStatement(
-                            "SELECT id,team_id,agent_name,plugin_id,mode,priority,config_json,on_error,binding_reference_id,created_at,created_by,updated_at,updated_by,version FROM clever_a2a_agent_plugin_binding");
+                            "SELECT id,team_id,agent_name,plugin_id,mode,priority,config_json,on_error,binding_reference_id,created_at,created_by,updated_at,updated_by,version FROM clever_a2a_agent_plugin_binding ORDER BY id");
                     var rows = statement.executeQuery()) {
                 while (rows.next()) agents.add(JdbcA2AAgentPluginBindingStore.read(rows));
             }

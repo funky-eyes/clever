@@ -62,39 +62,22 @@ public final class JdbcAuthenticationSnapshotLoader {
     /** The caller must ensure this datasource points to the primary and impose a bounded snapshot lifetime. */
     public Snapshot load() throws Exception {
         long now = epochSeconds.getAsLong();
-        try (Connection c = primary.getConnection()) {
-            c.setReadOnly(true);
-            c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
-            if (c.getTransactionIsolation() != Connection.TRANSACTION_REPEATABLE_READ)
-                throw new IllegalStateException("Repeatable-read transaction required");
-            c.setAutoCommit(false);
-            try {
-                Snapshot result = load(c, now);
-                c.commit();
-                return result;
-            } catch (Exception | Error e) {
-                icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuthenticationSnapshotLoader.java:75",
-                        e);
-                try {
-                    c.rollback();
-                } catch (Exception rollback) {
-                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuthenticationSnapshotLoader.java:81",
-                            rollback);
-                    e.addSuppressed(rollback);
-                }
-                throw e;
-            }
-        }
+        // A login seen only in the later scan must wait for a subsequent refresh. Every
+        // session we publish, and all authority behind it, must have been observed twice.
+        return JdbcSnapshotRead.load(
+                primary, c -> load(c, now), Snapshot::sameDataExceptAddedSessions, (previous, current) -> previous);
     }
 
-    /** Reads on the caller-owned repeatable-read transaction without committing or closing it. */
+    /** Reads on the caller-owned transaction without committing or closing it. */
     Snapshot load(Connection connection) throws Exception {
         return load(connection, epochSeconds.getAsLong());
     }
 
-    private Snapshot load(Connection c, long now) throws Exception {
+    long expiryCutoff() {
+        return epochSeconds.getAsLong();
+    }
+
+    Snapshot load(Connection c, long now) throws Exception {
         Map<String, User> users = new LinkedHashMap<>();
         try (var s = c.prepareStatement("SELECT id,username,email,display_name,enabled,is_admin FROM clever_user");
                 var r = s.executeQuery()) {

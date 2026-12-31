@@ -45,7 +45,7 @@ class JdbcGatewayToolSnapshotIsolationTest {
                                         new Class<?>[] {Connection.class},
                                         (connectionProxy, connectionMethod, connectionArgs) -> {
                                             if ("getTransactionIsolation".equals(connectionMethod.getName()))
-                                                return Connection.TRANSACTION_READ_COMMITTED;
+                                                return Connection.TRANSACTION_READ_UNCOMMITTED;
                                             if ("prepareStatement".equals(connectionMethod.getName()))
                                                 queries.incrementAndGet();
                                             try {
@@ -63,13 +63,13 @@ class JdbcGatewayToolSnapshotIsolationTest {
             var loader = new JdbcGatewayToolSnapshotLoader(source, SecretCipher.fromBase64(Optional.empty()));
             assertThatThrownBy(loader::load)
                     .isInstanceOf(IllegalStateException.class)
-                    .hasMessage("Consistent snapshot isolation required");
+                    .hasMessage("READ COMMITTED isolation required");
             assertThat(queries).hasValue(0);
         }
     }
 
     @Test
-    void h2StandaloneSnapshotKeepsSameViewForATableFirstReadAfterConcurrentCommit() throws Exception {
+    void h2StandaloneSnapshotSeesACommitBeforeTheFirstReadOfThatTable() throws Exception {
         HikariConfig config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:shadow-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
         config.setUsername("sa");
@@ -120,7 +120,7 @@ class JdbcGatewayToolSnapshotIsolationTest {
                                 .servers()
                                 .get("s")
                                 .description())
-                        .isEqualTo("before");
+                        .isEqualTo("after");
                 assertThat(loader.load().discovery().servers().get("s").description())
                         .isEqualTo("after");
             } finally {

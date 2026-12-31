@@ -79,6 +79,10 @@ public final class JdbcLlmRouteSnapshot {
     }
 
     static JdbcLlmRouteSnapshot load(Connection connection, JdbcLlmRegistry registry) throws SQLException {
+        return load(connection, registry, java.time.Instant.now().getEpochSecond());
+    }
+
+    static JdbcLlmRouteSnapshot load(Connection connection, JdbcLlmRegistry registry, long cutoff) throws SQLException {
         var registrations = new LinkedHashMap<String, List<String>>();
         var byId = new java.util.HashMap<String, Registration>();
         try (var statement = connection.prepareStatement("SELECT m.team_id,m.name,m.id,s.id FROM clever_llm_model m "
@@ -103,7 +107,7 @@ public final class JdbcLlmRouteSnapshot {
         var ids = new java.util.LinkedHashSet<String>();
         boolean grouped = "PostgreSQL".equals(connection.getMetaData().getDatabaseProductName());
         try (var statement = connection.prepareStatement(grouped ? GROUPED_GRANTS : INDIVIDUAL_GRANTS)) {
-            statement.setLong(1, java.time.Instant.now().getEpochSecond());
+            statement.setLong(1, cutoff);
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
                     var token = rows.getString(1);

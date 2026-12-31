@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.ApiTokenStore;
 import icu.funkye.clever.auth.AuthenticationException;
@@ -20,11 +21,13 @@ import icu.funkye.clever.llm.LlmSpendStore;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
+import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.sql.Connection;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -39,6 +42,77 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class JdbcLlmCompositeSnapshotCrossDatabaseTest {
+    @Test
+    void h2PoolIsolation() throws Exception {
+        String url = "jdbc:h2:mem:pool-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        try (var backend = new JdbcStorageBackend(config(url, "sa", "", "h2"), cipher)) {
+            verifyPoolIsolation(backend, "h2");
+        }
+    }
+
+    @Test
+    void quotaTransactionInheritsIsolationWithoutSendingAnotherSet() throws Exception {
+        var ds = new org.h2.jdbcx.JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:" + UUID.randomUUID());
+        try (var connection = ds.getConnection()) {
+            var observed = (Connection) java.lang.reflect.Proxy.newProxyInstance(
+                    Connection.class.getClassLoader(), new Class<?>[] {Connection.class}, (proxy, method, args) -> {
+                        if (method.getName().equals("setTransactionIsolation"))
+                            throw new AssertionError("Quota must inherit the pool isolation");
+                        return method.invoke(connection, args);
+                    });
+            JdbcLlmQuotaStore.transaction(observed);
+            assertThat(connection.getAutoCommit()).isFalse();
+            assertThat(connection.getTransactionIsolation()).isEqualTo(Connection.TRANSACTION_READ_COMMITTED);
+            connection.rollback();
+        }
+    }
+
+    private static void verifyPoolIsolation(JdbcStorageBackend backend, String dialect) throws Exception {
+        var registry = (JdbcRegistryStore) backend.stores().require(RegistryStore.class);
+        var source = registry.snapshotDataSource();
+        String session =
+                switch (dialect) {
+                    case "postgresql" -> "SELECT pg_backend_pid()";
+                    case "mysql" -> "SELECT CONNECTION_ID()";
+                    default -> "SELECT SESSION_ID()";
+                };
+        // Hold three of this fixture's four slots so the next borrower must reuse the changed connection.
+        try (var first = source.getConnection();
+                var second = source.getConnection();
+                var third = source.getConnection()) {
+            for (var connection : List.of(first, second, third)) {
+                assertThat(connection.getTransactionIsolation()).isEqualTo(Connection.TRANSACTION_READ_COMMITTED);
+            }
+            long id;
+            try (var snapshot = source.getConnection()) {
+                assertThat(snapshot.getTransactionIsolation()).isEqualTo(Connection.TRANSACTION_READ_COMMITTED);
+                id = sessionId(snapshot, session);
+                snapshot.setTransactionIsolation(Connection.TRANSACTION_READ_UNCOMMITTED);
+                assertThat(snapshot.getTransactionIsolation()).isEqualTo(Connection.TRANSACTION_READ_UNCOMMITTED);
+                snapshot.setAutoCommit(false);
+                assertThat(sessionId(snapshot, session)).isEqualTo(id);
+                snapshot.rollback();
+            }
+            try (var next = source.getConnection()) {
+                assertThat(sessionId(next, session)).isEqualTo(id);
+                assertThat(next.getAutoCommit()).isTrue();
+                assertThat(next.getTransactionIsolation()).isEqualTo(Connection.TRANSACTION_READ_COMMITTED);
+            }
+        }
+        assertThat(source.unwrap(HikariDataSource.class).getTransactionIsolation())
+                .isEqualTo("TRANSACTION_READ_COMMITTED");
+    }
+
+    private static long sessionId(Connection connection, String sql) throws Exception {
+        try (var statement = connection.createStatement();
+                var rows = statement.executeQuery(sql)) {
+            assertThat(rows.next()).isTrue();
+            return rows.getLong(1);
+        }
+    }
+
     @Test
     void postgres() throws Exception {
         verify("POSTGRES", "postgresql");
@@ -113,6 +187,164 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
                         .doesNotContain("u.provider_id")));
     }
 
+    private static void checkVideoRefresh(
+            JdbcStorageBackend backend, LlmJobStore.Entry video, LlmJobStore.Entry fineTune, LlmFileStore.Entry output)
+            throws Exception {
+        var stores = backend.stores();
+        var jobs = stores.require(LlmJobStore.class);
+        var db = ((JdbcRegistryStore) stores.require(RegistryStore.class)).snapshotDataSource();
+        // Decorate only the test connection without widening the production constructor.
+        var constructor = JdbcLlmResourceSnapshotLoader.class.getDeclaredConstructor(javax.sql.DataSource.class);
+        constructor.setAccessible(true);
+        var current = new java.util.concurrent.atomic.AtomicReference<>(video);
+        enum Change {
+            CALLER,
+            PROVIDER_VERSION,
+            ORDINARY_REVISION,
+            VIDEO_PROGRESS
+        }
+        for (var change : Change.values()) {
+            var reads = new java.util.concurrent.atomic.AtomicInteger();
+            var observed = (javax.sql.DataSource) java.lang.reflect.Proxy.newProxyInstance(
+                    javax.sql.DataSource.class.getClassLoader(),
+                    new Class<?>[] {javax.sql.DataSource.class},
+                    (proxy, method, args) -> {
+                        Object value = method.invoke(db, args);
+                        if (!(value instanceof Connection c)) return value;
+                        return java.lang.reflect.Proxy.newProxyInstance(
+                                Connection.class.getClassLoader(),
+                                new Class<?>[] {Connection.class},
+                                (ignored, call, parameters) -> {
+                                    if (call.getName().equals("prepareStatement")
+                                            && parameters[0] instanceof String sql
+                                            && sql.contains("FROM clever_llm_job j")) {
+                                        int pass = reads.incrementAndGet();
+                                        if (change == Change.VIDEO_PROGRESS) {
+                                            String json = "{\"progress\":" + pass + "}";
+                                            var progress = new LlmJobStore.Snapshot(
+                                                    json, "running", false, null, null, null, null);
+                                            current.set(jobs.update(current.get(), progress));
+                                        } else if (pass > 1) {
+                                            // Change on pass two and restore on pass three.
+                                            var target = change == Change.ORDINARY_REVISION ? fineTune : video;
+                                            String column =
+                                                    switch (change) {
+                                                        case CALLER -> "caller_id";
+                                                        case PROVIDER_VERSION -> "provider_version";
+                                                        case ORDINARY_REVISION -> "revision";
+                                                        default -> throw new AssertionError(change);
+                                                    };
+                                            long original = change == Change.PROVIDER_VERSION
+                                                    ? target.providerVersion()
+                                                    : target.revision();
+                                            try (var writer = db.getConnection();
+                                                    var update = writer.prepareStatement(
+                                                            "UPDATE clever_llm_job SET " + column + "=? WHERE id=?")) {
+                                                if (change == Change.CALLER)
+                                                    update.setString(1, pass == 2 ? "other-caller" : target.callerId());
+                                                else update.setLong(1, pass == 2 ? original + 1 : original);
+                                                update.setString(2, target.id());
+                                                assertThat(update.executeUpdate())
+                                                        .isOne();
+                                            }
+                                        }
+                                    }
+                                    try {
+                                        return call.invoke(c, parameters);
+                                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+                    });
+            var loader = constructor.newInstance(observed);
+            if (change != Change.VIDEO_PROGRESS) {
+                assertThatThrownBy(loader::load)
+                        .isInstanceOf(java.sql.SQLException.class)
+                        .hasMessage("Snapshot changed during READ COMMITTED refresh");
+                assertThat(reads).hasValue(3);
+                continue;
+            }
+            var snapshot = loader.load();
+            assertThat(reads.get()).isBetween(2, 3);
+            assertThat(current.get().revision()).isEqualTo(video.revision() + reads.get());
+            assertThat(snapshot.jobs()).containsEntry(video.id(), current.get()).containsEntry(fineTune.id(), fineTune);
+            assertThat(snapshot.events().get(fineTune.id())).containsEntry("event", "native-event");
+            assertThat(snapshot.files().get(output.id()).deleted()).isTrue();
+            assertThat(snapshot.files().get(output.id()).sourceJobId()).isEqualTo(fineTune.id());
+            assertThat(JdbcLlmVideoSnapshotLoader.forVerifiedStores(stores).load())
+                    .containsEntry(video.id(), current.get());
+        }
+    }
+
+    @Test
+    void resourceRefreshAcceptsOnlyForwardVideoProgressWithStableBindings() {
+        var queued = resource("video", "caller", 1, "queued", false);
+        var running = resource("video", "caller", 2, "running", false);
+        var completed = resource("video", "caller", 3, "completed", true);
+        assertThat(queued.matchesRead(queued)).isTrue();
+        assertThat(queued.matchesRead(running)).isTrue();
+        assertThat(running.matchesRead(completed)).isTrue();
+        assertThat(running.matchesRead(queued)).isFalse();
+        assertThat(queued.matchesRead(resource("video", "caller", 1, "running", false)))
+                .isFalse();
+        assertThat(completed.matchesRead(resource("video", "caller", 4, "running", false)))
+                .isFalse();
+        assertThat(queued.matchesRead(resource("video", "other", 2, "running", false)))
+                .isFalse();
+        assertThat(resource("fine_tune", "caller", 1, "queued", false)
+                        .matchesRead(resource("fine_tune", "caller", 2, "running", false)))
+                .isFalse();
+        var empty = new JdbcLlmResourceSnapshotLoader.Snapshot(Map.of(), Map.of(), Map.of(), 0);
+        assertThat(queued.matchesRead(empty)).isFalse();
+        assertThat(empty.matchesRead(queued)).isFalse();
+        assertThat(queued.matchesRead(new JdbcLlmResourceSnapshotLoader.Snapshot(
+                        Map.of(), running.jobs(), Map.of("job", Map.of("public", "native")), 0)))
+                .isFalse();
+        var file = new LlmFileStore.Entry(
+                "file",
+                "team",
+                "alias",
+                "model",
+                "provider",
+                1,
+                "upstream-file",
+                "output",
+                "result",
+                1,
+                1,
+                "processed",
+                null);
+        assertThat(queued.matchesRead(new JdbcLlmResourceSnapshotLoader.Snapshot(
+                        Map.of("file", new JdbcLlmResourceSnapshotLoader.FileBinding(file, "job", false)),
+                        running.jobs(),
+                        Map.of(),
+                        0)))
+                .isFalse();
+    }
+
+    private static JdbcLlmResourceSnapshotLoader.Snapshot resource(
+            String kind, String caller, long revision, String status, boolean terminal) {
+        Map<String, LlmJobStore.Input> inputs = "video".equals(kind)
+                ? Map.of()
+                : Map.of("input", new LlmJobStore.Input("input", "native", "alias", "model"));
+        var job = new LlmJobStore.Entry(
+                "job",
+                kind,
+                "team",
+                caller,
+                "alias",
+                "model",
+                "provider",
+                1,
+                "wire",
+                "upstream",
+                inputs,
+                100,
+                revision,
+                new LlmJobStore.Snapshot("{}", status, terminal, null, null, null, null));
+        return new JdbcLlmResourceSnapshotLoader.Snapshot(Map.of(), Map.of(job.id(), job), Map.of(), 0);
+    }
+
     private static void verify(String engine, String dialect) throws Exception {
         assumeTrue("true".equals(System.getenv("CLEVER_SNAPSHOT_ISOLATED_DB")));
         String prefix = "CLEVER_TEST_" + engine + "_";
@@ -122,6 +354,7 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
         var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
         try (var first = new JdbcStorageBackend(config, cipher);
                 var second = new JdbcStorageBackend(config, cipher)) {
+            verifyPoolIsolation(first, dialect);
             var stores = first.stores();
             var identities = stores.require(IdentityStore.class);
             identities.ensureBuiltInRoles();
@@ -251,6 +484,7 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
             assertThat(resourceSnapshot.files().get(output.id()).sourceJobId()).isEqualTo(fineTune.id());
             assertThat(resourceSnapshot.jobs()).containsEntry(fineTune.id(), fineTune);
             assertThat(resourceSnapshot.events().get(fineTune.id())).containsEntry("event", "native-event");
+            checkVideoRefresh(first, video, fineTune, output);
             stores.require(LlmQuotaStore.class)
                     .replace(
                             team, LlmQuotaStore.Scope.MODEL, modelId, 0, new LlmQuotaStore.Limits(3L, 2L, 100L, 1000L));

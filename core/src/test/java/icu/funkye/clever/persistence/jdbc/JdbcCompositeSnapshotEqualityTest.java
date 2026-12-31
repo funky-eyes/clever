@@ -63,6 +63,35 @@ class JdbcCompositeSnapshotEqualityTest {
     }
 
     @Test
+    void storedJsonRequiresExactOrderedTokensAndLeavesGenerationReuseBounded() {
+        var wide = JSON.createArrayNode();
+        for (int i = 0; i < 20_001; i++) wide.add(i);
+        var other = wide.deepCopy();
+        assertThat(ExactSnapshotJson.verifyReads(() -> ExactSnapshotJson.same(wide, other)))
+                .isTrue();
+        other.add(42);
+        assertThat(ExactSnapshotJson.verifyReads(() -> ExactSnapshotJson.same(wide, other)))
+                .isFalse();
+        other.remove(0);
+        assertThat(ExactSnapshotJson.verifyReads(() -> ExactSnapshotJson.same(wide, other)))
+                .isFalse();
+        assertThat(ExactSnapshotJson.verifyReads(() -> ExactSnapshotJson.same(
+                        JSON.createObjectNode().put("a", true).put("b", true),
+                        JSON.createObjectNode().put("b", true).put("a", true))))
+                .isFalse();
+        assertThat(ExactSnapshotJson.verifyReads(
+                        () -> ExactSnapshotJson.same(JSON.valueToTree(1), JSON.valueToTree(1L))))
+                .isFalse();
+        assertThat(ExactSnapshotJson.verifyReads(() -> ExactSnapshotJson.same(
+                        DecimalNode.valueOf(new BigDecimal("1.0")), DecimalNode.valueOf(new BigDecimal("1.00")))))
+                .isFalse();
+        var unknown = JSON.getNodeFactory().pojoNode("unsupported");
+        assertThat(ExactSnapshotJson.verifyReads(() -> ExactSnapshotJson.same(unknown, unknown)))
+                .isFalse();
+        assertThat(ExactSnapshotJson.same(wide, wide)).isFalse();
+    }
+
+    @Test
     void caseVariantDuplicateGatewayHeadersNeverPermitReuse() {
         var gateway = new GatewayRecord(
                 "g",

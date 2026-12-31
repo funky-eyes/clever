@@ -26,12 +26,12 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /** Requires dedicated empty disposable databases; the absence check scans whole policy tables. */
 class JdbcGovernanceSnapshotCrossDatabaseTest {
     @Test
-    void postgresTransactionRetainsOneGeneration() throws Exception {
+    void postgresTransactionSeesCommittedPolicies() throws Exception {
         exercise("POSTGRES", StandardDatabaseDialect.POSTGRESQL);
     }
 
     @Test
-    void mysqlTransactionRetainsOneGeneration() throws Exception {
+    void mysqlTransactionSeesCommittedPolicies() throws Exception {
         exercise("MYSQL", StandardDatabaseDialect.MYSQL);
     }
 
@@ -141,6 +141,7 @@ class JdbcGovernanceSnapshotCrossDatabaseTest {
         String url = System.getenv("CLEVER_TEST_" + type + "_URL");
         assumeTrue(url != null && !url.isBlank(), "dedicated database URL required");
         HikariConfig cfg = new HikariConfig();
+        cfg.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
         cfg.setJdbcUrl(url);
         cfg.setUsername(System.getenv("CLEVER_TEST_" + type + "_USER"));
         cfg.setPassword(System.getenv("CLEVER_TEST_" + type + "_PASSWORD"));
@@ -151,19 +152,20 @@ class JdbcGovernanceSnapshotCrossDatabaseTest {
             String id = "gateway-" + UUID.randomUUID();
             var capabilities = new JdbcGovernanceSnapshotLoader.Capabilities(true);
             try (Connection snapshot = ds.getConnection()) {
-                snapshot.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
                 snapshot.setAutoCommit(false);
-                assertThat(JdbcGovernanceSnapshotLoader.load(snapshot, capabilities)
-                                .globallyEmpty())
-                        .isTrue();
+                var old = JdbcGovernanceSnapshotLoader.load(snapshot, capabilities);
+                assertThat(old.globallyEmpty()).isTrue();
                 var header = store.saveHeaderPolicy(
                         new GatewayGovernanceStore.HeaderPolicy(id, Set.of("x-safe"), Set.of(), 0, 0), null);
                 var circuit =
                         store.saveCircuitBreakerPolicy(GatewayGovernanceStore.CircuitBreakerPolicy.defaults(id), null);
-                var old = JdbcGovernanceSnapshotLoader.load(snapshot, capabilities);
+                var committed = JdbcGovernanceSnapshotLoader.load(snapshot, capabilities);
                 assertThat(old.globallyEmpty()).isTrue();
+                assertThat(committed.headerPoliciesPresent()).isTrue();
+                assertThat(committed.circuitPoliciesPresent()).isTrue();
                 snapshot.commit();
                 var fresh = JdbcGovernanceSnapshotLoader.load(snapshot, capabilities);
+                assertThat(fresh).isEqualTo(committed);
                 assertThat(fresh.headerPoliciesPresent()).isTrue();
                 assertThat(fresh.circuitPoliciesPresent()).isTrue();
                 assertThat(fresh.globallyEmpty()).isFalse();

@@ -129,7 +129,6 @@ class ResourceSnapshotReadTest {
     private static JdbcResourcePromptSnapshot listView(JdbcDataSource ds) throws Exception {
         try (var connection = ds.getConnection()) {
             connection.setAutoCommit(false);
-            connection.setTransactionIsolation(java.sql.Connection.TRANSACTION_SERIALIZABLE);
             return JdbcResourcePromptSnapshot.loadLists(connection, true);
         }
     }
