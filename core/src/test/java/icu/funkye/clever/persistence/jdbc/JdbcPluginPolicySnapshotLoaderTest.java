@@ -18,6 +18,48 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcPluginPolicySnapshotLoaderTest {
     @Test
+    void rawBindingOrderIsStableAcrossCatalogScans() throws Exception {
+        JdbcDataSource ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:plugin_order_" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
+        var tools = new JdbcToolPluginBindingStore(ds);
+        var agents = new JdbcA2AAgentPluginBindingStore(ds);
+        for (String plugin : List.of("z", "a")) {
+            int priority = plugin.equals("z") ? 1 : 2;
+            tools.upsert(
+                    List.of(new ToolPluginBindingStore.Seed(
+                            "team", "*", plugin, PluginMode.ENFORCE, priority, "{}", null)),
+                    List.of(),
+                    "test");
+            agents.upsert(
+                    new A2AAgentPluginBindingStore.Seed(
+                            "team", "*", plugin, PluginMode.ENFORCE, priority, "{}", "fail", null),
+                    "test");
+        }
+        try (Connection c = ds.getConnection();
+                var statement = c.createStatement()) {
+            c.setAutoCommit(false);
+            statement.executeUpdate("UPDATE clever_tool_plugin_binding SET id=plugin_id");
+            statement.executeUpdate("UPDATE clever_a2a_agent_plugin_binding SET id=plugin_id");
+            var snapshot = JdbcPluginPolicySnapshotLoader.load(
+                    c, new JdbcPluginPolicySnapshotLoader.Capabilities(false, true, true));
+            assertThat(snapshot.toolBindings())
+                    .extracting(ToolPluginBindingStore.Binding::id)
+                    .containsExactly("a", "z");
+            assertThat(snapshot.agentBindings())
+                    .extracting(A2AAgentPluginBindingStore.Binding::id)
+                    .containsExactly("a", "z");
+            assertThat(snapshot.resolveTools(Set.of("team"), "tool"))
+                    .extracting(ToolPluginBindingStore.Binding::id)
+                    .containsExactly("z", "a");
+            assertThat(snapshot.resolveAgents("team", "agent"))
+                    .extracting(A2AAgentPluginBindingStore.Binding::id)
+                    .containsExactly("z", "a");
+            c.commit();
+        }
+    }
+
+    @Test
     void dynamicToolAbsenceIsProvedPerTeamAndInvalidatedByRefresh() throws Exception {
         JdbcDataSource ds = new JdbcDataSource();
         ds.setURL("jdbc:h2:mem:plugin_dynamic_" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
@@ -29,7 +71,6 @@ class JdbcPluginPolicySnapshotLoaderTest {
                 "admin");
         JdbcPluginPolicySnapshotLoader.Snapshot initial;
         try (Connection c = ds.getConnection()) {
-            c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
             c.setAutoCommit(false);
             initial = JdbcResolvedToolPolicyLoader.resolveKeys(
                     c,
@@ -52,7 +93,6 @@ class JdbcPluginPolicySnapshotLoaderTest {
                 List.of(),
                 "admin");
         try (Connection c = ds.getConnection()) {
-            c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
             c.setAutoCommit(false);
             var refreshed = JdbcResolvedToolPolicyLoader.resolveKeys(
                     c,
@@ -100,7 +140,6 @@ class JdbcPluginPolicySnapshotLoaderTest {
         JdbcPluginPolicySnapshotLoader.Snapshot snapshot;
         JdbcPluginPolicySnapshotLoader.Snapshot resolved;
         try (Connection c = ds.getConnection()) {
-            c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
             c.setAutoCommit(false);
             snapshot = JdbcPluginPolicySnapshotLoader.load(
                     c, new JdbcPluginPolicySnapshotLoader.Capabilities(true, true, true));
@@ -125,7 +164,6 @@ class JdbcPluginPolicySnapshotLoaderTest {
             overLimit.add(new JdbcPluginPolicySnapshotLoader.ToolKey("team-a", "tool-" + i));
         }
         try (Connection c = ds.getConnection()) {
-            c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
             c.setAutoCommit(false);
             assertThat(JdbcResolvedToolPolicyLoader.resolveKeys(c, snapshot, overLimit))
                     .isSameAs(snapshot);
@@ -168,7 +206,6 @@ class JdbcPluginPolicySnapshotLoaderTest {
                 new JdbcPluginPolicySnapshotLoader.AgentKey("team-a", "agent"),
                 new JdbcPluginPolicySnapshotLoader.AgentKey("team-b", "agent"));
         try (Connection c = ds.getConnection()) {
-            c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
             c.setAutoCommit(false);
             assertThat(JdbcResolvedAgentPolicyLoader.resolveKeys(c, snapshot, agentKeys))
                     .isSameAs(snapshot);
@@ -180,7 +217,6 @@ class JdbcPluginPolicySnapshotLoaderTest {
                         "team-a", "agent", "Guard", PluginMode.DISABLED, 7, "{}", "fail", null),
                 "admin");
         try (Connection c = ds.getConnection()) {
-            c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
             c.setAutoCommit(false);
             var withoutDisable = JdbcPluginPolicySnapshotLoader.load(
                     c, new JdbcPluginPolicySnapshotLoader.Capabilities(true, true, true));
@@ -214,7 +250,6 @@ class JdbcPluginPolicySnapshotLoaderTest {
         assertThat(snapshot.resolveTools(Set.of("team-a"), "tool")).hasSize(2);
         assertThat(resolved.resolveTools(Set.of("team-a"), "tool")).hasSize(2);
         try (Connection c = ds.getConnection()) {
-            c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
             c.setAutoCommit(false);
             var newer = JdbcPluginPolicySnapshotLoader.load(
                     c, new JdbcPluginPolicySnapshotLoader.Capabilities(true, true, true));
@@ -235,12 +270,14 @@ class JdbcPluginPolicySnapshotLoaderTest {
             assertThatThrownBy(() -> JdbcPluginPolicySnapshotLoader.load(
                             c, new JdbcPluginPolicySnapshotLoader.Capabilities(false, false, false)))
                     .isInstanceOf(IllegalArgumentException.class);
+            c.setTransactionIsolation(Connection.TRANSACTION_READ_UNCOMMITTED);
             c.setAutoCommit(false);
-            c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             assertThatThrownBy(() -> JdbcPluginPolicySnapshotLoader.load(
                             c, new JdbcPluginPolicySnapshotLoader.Capabilities(false, false, false)))
                     .isInstanceOf(IllegalArgumentException.class);
-            c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+        }
+        try (Connection c = ds.getConnection()) {
+            c.setAutoCommit(false);
             var none = JdbcPluginPolicySnapshotLoader.load(
                     c, new JdbcPluginPolicySnapshotLoader.Capabilities(false, false, false));
             none.requireProductionSafeResolution(false, false);
@@ -264,7 +301,6 @@ class JdbcPluginPolicySnapshotLoaderTest {
         ds.setURL("jdbc:h2:mem:plugin_safe_empty_" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
         try (Connection c = ds.getConnection()) {
-            c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
             c.setAutoCommit(false);
             var snapshot = JdbcPluginPolicySnapshotLoader.load(
                     c, new JdbcPluginPolicySnapshotLoader.Capabilities(false, true, true));

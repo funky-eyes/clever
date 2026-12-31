@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.ApiTokenStore;
 import icu.funkye.clever.auth.AuthenticationException;
@@ -20,11 +21,13 @@ import icu.funkye.clever.llm.LlmSpendStore;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
+import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.sql.Connection;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -39,6 +42,77 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class JdbcLlmCompositeSnapshotCrossDatabaseTest {
+    @Test
+    void h2PoolIsolation() throws Exception {
+        String url = "jdbc:h2:mem:pool-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        try (var backend = new JdbcStorageBackend(config(url, "sa", "", "h2"), cipher)) {
+            verifyPoolIsolation(backend, "h2");
+        }
+    }
+
+    @Test
+    void quotaTransactionInheritsIsolationWithoutSendingAnotherSet() throws Exception {
+        var ds = new org.h2.jdbcx.JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:" + UUID.randomUUID());
+        try (var connection = ds.getConnection()) {
+            var observed = (Connection) java.lang.reflect.Proxy.newProxyInstance(
+                    Connection.class.getClassLoader(), new Class<?>[] {Connection.class}, (proxy, method, args) -> {
+                        if (method.getName().equals("setTransactionIsolation"))
+                            throw new AssertionError("Quota must inherit the pool isolation");
+                        return method.invoke(connection, args);
+                    });
+            JdbcLlmQuotaStore.transaction(observed);
+            assertThat(connection.getAutoCommit()).isFalse();
+            assertThat(connection.getTransactionIsolation()).isEqualTo(Connection.TRANSACTION_READ_COMMITTED);
+            connection.rollback();
+        }
+    }
+
+    private static void verifyPoolIsolation(JdbcStorageBackend backend, String dialect) throws Exception {
+        var registry = (JdbcRegistryStore) backend.stores().require(RegistryStore.class);
+        var source = registry.snapshotDataSource();
+        String session =
+                switch (dialect) {
+                    case "postgresql" -> "SELECT pg_backend_pid()";
+                    case "mysql" -> "SELECT CONNECTION_ID()";
+                    default -> "SELECT SESSION_ID()";
+                };
+        // Hold three of this fixture's four slots so the next borrower must reuse the changed connection.
+        try (var first = source.getConnection();
+                var second = source.getConnection();
+                var third = source.getConnection()) {
+            for (var connection : List.of(first, second, third)) {
+                assertThat(connection.getTransactionIsolation()).isEqualTo(Connection.TRANSACTION_READ_COMMITTED);
+            }
+            long id;
+            try (var snapshot = source.getConnection()) {
+                assertThat(snapshot.getTransactionIsolation()).isEqualTo(Connection.TRANSACTION_READ_COMMITTED);
+                id = sessionId(snapshot, session);
+                snapshot.setTransactionIsolation(Connection.TRANSACTION_READ_UNCOMMITTED);
+                assertThat(snapshot.getTransactionIsolation()).isEqualTo(Connection.TRANSACTION_READ_UNCOMMITTED);
+                snapshot.setAutoCommit(false);
+                assertThat(sessionId(snapshot, session)).isEqualTo(id);
+                snapshot.rollback();
+            }
+            try (var next = source.getConnection()) {
+                assertThat(sessionId(next, session)).isEqualTo(id);
+                assertThat(next.getAutoCommit()).isTrue();
+                assertThat(next.getTransactionIsolation()).isEqualTo(Connection.TRANSACTION_READ_COMMITTED);
+            }
+        }
+        assertThat(source.unwrap(HikariDataSource.class).getTransactionIsolation())
+                .isEqualTo("TRANSACTION_READ_COMMITTED");
+    }
+
+    private static long sessionId(Connection connection, String sql) throws Exception {
+        try (var statement = connection.createStatement();
+                var rows = statement.executeQuery(sql)) {
+            assertThat(rows.next()).isTrue();
+            return rows.getLong(1);
+        }
+    }
+
     @Test
     void postgres() throws Exception {
         verify("POSTGRES", "postgresql");
@@ -122,6 +196,7 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
         var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
         try (var first = new JdbcStorageBackend(config, cipher);
                 var second = new JdbcStorageBackend(config, cipher)) {
+            verifyPoolIsolation(first, dialect);
             var stores = first.stores();
             var identities = stores.require(IdentityStore.class);
             identities.ensureBuiltInRoles();

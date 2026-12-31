@@ -1,10 +1,12 @@
 package icu.funkye.clever.persistence.jdbc;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.TreeTraversingParser;
 
 import java.util.ArrayDeque;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 /** Exact, bounded comparison; unknown node types or oversized trees forbid generation reuse. */
 final class ExactSnapshotJson {
@@ -12,8 +14,44 @@ final class ExactSnapshotJson {
 
     private ExactSnapshotJson() {}
 
+    // Only the two observations in a background refresh are compared in this scope. The
+    // separate decision to reuse a published generation must keep its conservative limits.
+    private static final ScopedValue<Boolean> VERIFY_READS = ScopedValue.newInstance();
+
+    static boolean verifyReads(BooleanSupplier comparison) {
+        return ScopedValue.where(VERIFY_READS, true).call(comparison::getAsBoolean);
+    }
+
+    /** Compare stored JSON in field order with memory proportional to depth, even for wide arrays. */
+    private static boolean stored(JsonNode left, JsonNode right) {
+        try (var a = new TreeTraversingParser(left);
+                var b = new TreeTraversingParser(right)) {
+            while (true) {
+                var token = a.nextToken();
+                if (token != b.nextToken()) return false;
+                if (token == null) return true;
+                boolean equal =
+                        switch (token) {
+                            case PROPERTY_NAME, VALUE_STRING -> a.getString().equals(b.getString());
+                            case VALUE_NUMBER_INT, VALUE_NUMBER_FLOAT ->
+                                a.getNumberValue().equals(b.getNumberValue());
+                            case START_OBJECT,
+                                    END_OBJECT,
+                                    START_ARRAY,
+                                    END_ARRAY,
+                                    VALUE_TRUE,
+                                    VALUE_FALSE,
+                                    VALUE_NULL -> true;
+                            default -> false;
+                        };
+                if (!equal) return false;
+            }
+        }
+    }
+
     static boolean same(JsonNode left, JsonNode right) {
         if (left == null || right == null) return left == right;
+        if (VERIFY_READS.isBound()) return stored(left, right);
         var pending = new ArrayDeque<Pair>();
         pending.add(new Pair(left, right, 0));
         int visited = 0;

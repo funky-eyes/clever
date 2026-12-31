@@ -505,6 +505,7 @@ class JdbcIdentityPrincipalFilteringTest {
         String url = System.getenv(prefix + "URL");
         assumeTrue(url != null && !url.isBlank());
         var config = new HikariConfig();
+        config.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
         config.setJdbcUrl(url);
         config.setUsername(System.getenv(prefix + "USER"));
         config.setPassword(System.getenv(prefix + "PASSWORD"));

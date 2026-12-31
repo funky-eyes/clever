@@ -62,34 +62,10 @@ public final class JdbcAuthenticationSnapshotLoader {
     /** The caller must ensure this datasource points to the primary and impose a bounded snapshot lifetime. */
     public Snapshot load() throws Exception {
         long now = epochSeconds.getAsLong();
-        try (Connection c = primary.getConnection()) {
-            c.setReadOnly(true);
-            c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
-            if (c.getTransactionIsolation() != Connection.TRANSACTION_REPEATABLE_READ)
-                throw new IllegalStateException("Repeatable-read transaction required");
-            c.setAutoCommit(false);
-            try {
-                Snapshot result = load(c, now);
-                c.commit();
-                return result;
-            } catch (Exception | Error e) {
-                icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuthenticationSnapshotLoader.java:75",
-                        e);
-                try {
-                    c.rollback();
-                } catch (Exception rollback) {
-                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuthenticationSnapshotLoader.java:81",
-                            rollback);
-                    e.addSuppressed(rollback);
-                }
-                throw e;
-            }
-        }
+        return JdbcSnapshotRead.load(primary, c -> load(c, now), Snapshot::sameData);
     }
 
-    /** Reads on the caller-owned repeatable-read transaction without committing or closing it. */
+    /** Reads on the caller-owned transaction without committing or closing it. */
     Snapshot load(Connection connection) throws Exception {
         return load(connection, epochSeconds.getAsLong());
     }

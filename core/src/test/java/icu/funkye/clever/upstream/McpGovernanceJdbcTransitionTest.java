@@ -334,7 +334,6 @@ class McpGovernanceJdbcTransitionTest {
 
     private static JdbcGovernanceSnapshotLoader.Snapshot loadPolicy(DataSource database) throws Exception {
         try (var connection = database.getConnection()) {
-            connection.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
             connection.setAutoCommit(false);
             var snapshot =
                     JdbcGovernanceSnapshotLoader.load(connection, new JdbcGovernanceSnapshotLoader.Capabilities(true));

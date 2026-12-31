@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * OIDC identity and invitation candidates from a caller-owned consistent transaction.
+ * OIDC identity and invitation candidates from the caller's snapshot transaction.
  * This index does not verify a token, grant permissions, or consume an invitation.
  */
 final class JdbcOidcIdentitySnapshot {

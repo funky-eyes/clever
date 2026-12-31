@@ -1652,6 +1652,7 @@ class LlmHeadroomContinuationHttpTest {
                 boolean failOpen)
                 throws Exception {
             var config = new HikariConfig();
+            config.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
             if (mock.dialect == StandardDatabaseDialect.H2) {
                 config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
                 config.setUsername("sa");

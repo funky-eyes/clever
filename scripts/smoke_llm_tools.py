@@ -264,8 +264,8 @@ def verify(jar):
             )
             assert status == 200
 
-        # Publish the credential last. A replica that discovers it in the
-        # repeatable-read snapshot must also see the committed fallback route.
+        # Publish the credential after committing the route. Wait for both replicas
+        # to discover it before exercising failover.
         token = setup(
             first, admin, f"http://127.0.0.1:{primary.server_port}/v1", primary.key,
             before_token=configure_fallback,

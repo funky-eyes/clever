@@ -3,7 +3,7 @@ package icu.funkye.clever.persistence.jdbc;
 import java.sql.Connection;
 import java.util.Objects;
 
-/** Conservative global policy presence, loaded in the caller's consistent transaction. */
+/** Read both policy presence flags from one statement in the caller's READ COMMITTED transaction. */
 public final class JdbcGovernanceSnapshotLoader {
     private JdbcGovernanceSnapshotLoader() {}
 
@@ -19,24 +19,17 @@ public final class JdbcGovernanceSnapshotLoader {
     public static Snapshot load(Connection connection, Capabilities capabilities) throws Exception {
         Objects.requireNonNull(connection, "connection");
         Objects.requireNonNull(capabilities, "capabilities");
-        if (connection.getAutoCommit()) throw new IllegalArgumentException("A caller-owned transaction is required");
-        int isolation = connection.getTransactionIsolation();
-        boolean h2 = "H2".equalsIgnoreCase(connection.getMetaData().getDatabaseProductName());
-        if (isolation != Connection.TRANSACTION_SERIALIZABLE
-                && (h2 || isolation != Connection.TRANSACTION_REPEATABLE_READ)) {
-            throw new IllegalArgumentException("A consistent snapshot transaction is required");
-        }
+        JdbcSnapshotRead.requireTransaction(connection);
         if (!capabilities.store()) return new Snapshot(false, false, false);
-        return new Snapshot(
-                true,
-                any(connection, "SELECT 1 FROM clever_gateway_header_policy LIMIT 1"),
-                any(connection, "SELECT 1 FROM clever_gateway_circuit_breaker LIMIT 1"));
-    }
-
-    private static boolean any(Connection connection, String sql) throws Exception {
-        try (var statement = connection.prepareStatement(sql);
+        // A concurrent move between policy tables must not make both appear empty.
+        try (var statement = connection.prepareStatement(
+                        """
+                        SELECT EXISTS (SELECT 1 FROM clever_gateway_header_policy),
+                               EXISTS (SELECT 1 FROM clever_gateway_circuit_breaker)
+                        """);
                 var rows = statement.executeQuery()) {
-            return rows.next();
+            if (!rows.next()) throw new IllegalStateException("Missing governance policy presence");
+            return new Snapshot(true, rows.getBoolean(1), rows.getBoolean(2));
         }
     }
 }

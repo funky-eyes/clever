@@ -21,7 +21,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
-/** Loads Gateway and Tool metadata from a single consistent database snapshot.
+/** Loads and compares Gateway and Tool metadata on a primary connection.
  *
  * <p>The caller must supply the authoritative primary datasource. This component is not wired into
  * request handling: authentication, authorization, other catalog kinds and dispatch-time fences
@@ -45,39 +45,10 @@ public final class JdbcGatewayToolSnapshotLoader {
 
     /** Can be supplied as {@code loader::load} to a bounded background snapshot refresher. */
     public Snapshot load() throws Exception {
-        try (Connection connection = dataSource.getConnection()) {
-            connection.setReadOnly(true);
-            // H2 repeatable read may expose changes to tables first touched later in the
-            // transaction. Match the composite loader's stronger H2 snapshot semantics.
-            int isolation = "H2".equalsIgnoreCase(connection.getMetaData().getDatabaseProductName())
-                    ? Connection.TRANSACTION_SERIALIZABLE
-                    : Connection.TRANSACTION_REPEATABLE_READ;
-            connection.setTransactionIsolation(isolation);
-            if (connection.getTransactionIsolation() != isolation)
-                throw new IllegalStateException("Consistent snapshot isolation required");
-            connection.setAutoCommit(false);
-            try {
-                Snapshot result = load(connection);
-                connection.commit();
-                return result;
-            } catch (Exception | Error failure) {
-                icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                        "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayToolSnapshotLoader.java:61",
-                        failure);
-                try {
-                    connection.rollback();
-                } catch (Exception rollback) {
-                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                            "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGatewayToolSnapshotLoader.java:67",
-                            rollback);
-                    failure.addSuppressed(rollback);
-                }
-                throw failure;
-            }
-        }
+        return JdbcSnapshotRead.load(dataSource, this::load, Snapshot::sameData);
     }
 
-    /** Reads on the caller-owned repeatable-read transaction without committing or closing it. */
+    /** Reads on the caller-owned transaction without committing or closing it. */
     Snapshot load(Connection connection) throws Exception {
         List<GatewayRecord> gateways = new ArrayList<>();
         try (var statement = connection.prepareStatement(

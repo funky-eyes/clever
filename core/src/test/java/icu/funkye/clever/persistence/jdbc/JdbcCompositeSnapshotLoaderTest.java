@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcCompositeSnapshotLoaderTest {
     @Test
-    void identityAndCatalogShareOneRepeatableReadAndFailureReturnsNoPartialSnapshot() throws Exception {
+    void readCommittedSeesRevocationBeforeTheUserQueryAndReturnsNoPartialSnapshotOnFailure() throws Exception {
         JdbcDataSource ds = new JdbcDataSource();
         ds.setURL("jdbc:h2:mem:composite_" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
@@ -40,6 +40,8 @@ class JdbcCompositeSnapshotLoaderTest {
                 .isTrue();
         var claims = new TokenClaims(user.id(), "s", "session", Set.of(), null, false, false, now, now + 600);
         AtomicBoolean changed = new AtomicBoolean();
+        AtomicBoolean churn = new AtomicBoolean();
+        AtomicInteger mutations = new AtomicInteger();
         AtomicInteger connections = new AtomicInteger();
         DataSource observed = (DataSource) Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class<?>[] {DataSource.class}, (proxy, method, args) -> {
@@ -54,10 +56,11 @@ class JdbcCompositeSnapshotLoaderTest {
                                 if (call.getName().equals("prepareStatement")
                                         && parameters[0] instanceof String sql
                                         && sql.startsWith("SELECT id,username,email,display_name,enabled,is_admin")
-                                        && changed.compareAndSet(false, true)) {
+                                        && (churn.get() || changed.compareAndSet(false, true))) {
+                                    mutations.incrementAndGet();
                                     try (var writer = ds.getConnection();
                                             var statement = writer.prepareStatement(
-                                                    "UPDATE clever_user SET enabled=FALSE WHERE id=?")) {
+                                                    "UPDATE clever_user SET enabled=NOT enabled WHERE id=?")) {
                                         statement.setString(1, user.id());
                                         assertThat(statement.executeUpdate()).isEqualTo(1);
                                     }
@@ -73,10 +76,18 @@ class JdbcCompositeSnapshotLoaderTest {
         assertThat(connections).hasValue(1);
         assertThat(changed).isTrue();
         assertThat(combined.catalog().listGateways()).isEmpty();
-        assertThat(combined.authentication().authenticate(claims, now, false).authenticated())
-                .isTrue();
+        assertThatThrownBy(() -> combined.authentication().authenticate(claims, now, false))
+                .isInstanceOf(AuthenticationException.class);
         assertThatThrownBy(() -> new JdbcAuthenticationSnapshotLoader(ds).load().authenticate(claims, now, false))
                 .isInstanceOf(AuthenticationException.class);
+        // Continuous changes must not publish a partial authorization view or spin without bound.
+        churn.set(true);
+        mutations.set(0);
+        assertThatThrownBy(loader::load)
+                .isInstanceOf(java.sql.SQLException.class)
+                .hasMessage("Snapshot changed during READ COMMITTED refresh");
+        assertThat(mutations).hasValue(3);
+        churn.set(false);
         try (var c = ds.getConnection();
                 var statement = c.createStatement()) {
             statement.execute("DROP TABLE clever_session_token");
