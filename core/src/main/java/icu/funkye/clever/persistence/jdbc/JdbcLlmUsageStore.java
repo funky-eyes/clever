@@ -638,7 +638,6 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         case TARGET -> targetLease = expires;
                     }
                 }
-                for (var rate : rates) JdbcLlmQuotaPolicies.reserveDeferred(c, rate, now);
                 insert(
                         c,
                         key,
@@ -653,6 +652,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         false,
                         attempt,
                         accountId);
+                // The usage foreign key takes the scope lock first, matching policy edits and deletes.
+                for (var rate : rates) JdbcLlmQuotaPolicies.reserveDeferred(c, rate, now);
                 recordTags(c, key, "clever_llm_usage_provider_tag", model.selectedProviderTags());
                 recordTags(c, key, "clever_llm_usage_account_tag", model.selectedAccountTags());
                 if (!countOnly

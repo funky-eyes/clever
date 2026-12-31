@@ -751,7 +751,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 limit);
     }
 
-    static void ensureTeamScope(Connection c, String team) throws SQLException {
+    static boolean ensureTeamScope(Connection c, String team) throws SQLException {
         try (var s = prepare(c, "SELECT id FROM clever_team WHERE id=? FOR UPDATE", team);
                 var r = s.executeQuery()) {
             if (!r.next() || !team.equals(r.getString(1))) throw new NoSuchElementException();
@@ -765,7 +765,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 team,
                 team,
                 team)) {
-            s.executeUpdate();
+            return s.executeUpdate() == 1;
         }
     }
 
