@@ -144,11 +144,13 @@ https://your-clever-host.example/console/
 AISIX OSS から移行する前に、プロバイダーごとに [LLM の動作比較](../../llm-aisix-matrix/README.md)と[その後の変更](../../llm-aisix-matrix/evidence.md)を確認してください。1 分あたりのリクエスト数と同時実行数は、ゲートウェイのレプリカごとに制限されます。データベース集計モードでは、1 分あたりおよび 1 日あたりのトークン予約枠を共有できます。
 
 1. この例ではゲートウェイを 1 台起動します。プラットフォーム管理者として `/console/` にサインインし、**LLM gateway → Platform catalog** を開きます。
-2. **Providers** に上流 URL と認証情報を登録します。**Model aliases** で `chat` を作成し、プロバイダーと上流モデル ID を指定します。チーム単位で利用する場合は **Manage team access** でモデルを付与します。キーを保存済みの上流 URL を変更するときは、同時にキーを置き換えるか消去します。
-3. **Platform catalog → Caller tokens** でトークンを作成して `chat` を許可します。一度だけ表示される値をシークレット管理ツールに保存します。モデルを選択しない場合はどのモデルも利用できません。ローテーションは、新規発行、クライアントの切り替え、旧トークンの失効の順で行います。 **Granted models** ではモデルの許可を変更し、同じトークンを一時停止・再開できます。再開後も元のトークン値を使用でき、使用量とクォータは同じ呼び出し元 ID に紐づきます。
+2. **Providers** に上流 URL と認証情報を登録します。**Model aliases** で `support-chat` を作成し、プロバイダーと上流モデル ID を指定します。チーム単位で利用する場合は **Manage team access** でモデルを付与します。キーを保存済みの上流 URL を変更するときは、同時にキーを置き換えるか消去します。
+3. **Platform catalog → Caller tokens** でトークンを作成して `support-chat` を許可します。一度だけ表示される値をシークレット管理ツールに保存します。モデルを選択しない場合はどのモデルも利用できません。ローテーションは、新規発行、クライアントの切り替え、旧トークンの失効の順で行います。 **Granted models** ではモデルの許可を変更し、同じトークンを一時停止・再開できます。再開後も元のトークン値を使用でき、使用量とクォータは同じ呼び出し元 ID に紐づきます。
 4. **Quotas** でモデルまたは呼び出し元トークン ID を指定し、RPM、同時実行数、TPM、UTC 日別トークン数を正の整数で設定します。空欄は制限解除です。**Usage** ではモデルと呼び出し元で絞り込めます。プラットフォームカタログにはグローバルの `llm.manage` が必要です。チームの読み取りには `llm.read`、変更には `llm.manage`、トークン管理には権限を持つ管理セッションが必要です。
 
 OpenAI Python SDK をインストールし、`CLEVER_BASE_URL` にゲートウェイのルート URL、`CLEVER_CALLER_TOKEN` にトークンを設定します。
+
+この例では `support-chat` に 2 回の Chat リクエストを送信します。最初のリクエストの `x-clever-request-id` を表示してから、ストリーミング用のリクエストを別途送信します。
 
 ```python
 import os
@@ -157,8 +159,10 @@ from openai import OpenAI
 with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
             api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
     print([m.id for m in client.models.list().data])
-    chat = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
-    print(client.chat.completions.create(**chat).choices[0].message.content)
+    chat = {"model": "support-chat", "messages": [{"role": "user", "content": "Hello"}]}
+    response = client.chat.completions.with_raw_response.create(**chat)
+    print("x-clever-request-id", response.headers["x-clever-request-id"])
+    print(response.parse().choices[0].message.content)
     with client.chat.completions.create(**chat, stream=True,
             stream_options={"include_usage": True}) as stream:
         for chunk in stream:

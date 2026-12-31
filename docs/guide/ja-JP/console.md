@@ -38,7 +38,7 @@
 
 ![チームの支出と予算](../images/llm-budget-en.png)
 
-許可された別名で [Chat を実行](README.md#llm-start) し、**Usage** でリクエスト数と試行数を比較します。応答の `x-clever-request-id` を **Explain routing** に入力します。この例では初回が制限され、2 回目に `provider-backup` で成功しています。
+`support-chat` の使用を許可されたトークンで [Python の例](README.md#llm-start) を実行し、**Usage** でリクエスト数と試行数を比較します。最初のリクエストで表示された `x-clever-request-id` を **Explain routing** に貼り付けます。この例では初回が制限され、2 回目に `provider-backup` で成功しています。
 
 ![リクエストと試行数](../images/llm-usage-en.png)
 

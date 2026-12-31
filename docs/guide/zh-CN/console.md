@@ -38,7 +38,7 @@
 
 ![团队费用与预算](../images/llm-budget.png)
 
-使用获授权的别名[发起 Chat 请求](README.md#llm-start)。在「用量」对比请求数与上游尝试数。复制响应头 `x-clever-request-id`，在「路由解释」查询。图中第一次尝试被限流，第二次由 `provider-backup` 成功处理。一次客户端请求产生了两次上游尝试。
+用已获 `support-chat` 授权的令牌运行 [Python 示例](README.md#llm-start)。在「用量」对比请求数与上游尝试数。将脚本打印的第一次请求的 `x-clever-request-id` 粘贴到「路由解释」中查询。图中第一次尝试被限流，第二次由 `provider-backup` 成功处理。一次客户端请求产生了两次上游尝试。
 
 ![请求、尝试和 Token 统计](../images/llm-usage.png)
 

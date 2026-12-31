@@ -38,7 +38,7 @@ Choose `support-chat` in **Quotas**. This example allows 120 requests and 60,000
 
 ![Team spend and budget](../images/llm-budget-en.png)
 
-Send a [Chat request](README.md#llm-start) with an authorized alias. Compare requests and attempts under **Usage**. Copy the response header `x-clever-request-id` into **Explain routing**. Here the first attempt was rate-limited and the second succeeded through `provider-backup`. One client request produced two upstream attempts.
+Run the [Python example](README.md#llm-start) with the token authorized for `support-chat`. Compare requests and attempts under **Usage**. Paste the `x-clever-request-id` printed for the first request into **Explain routing**. Here the first attempt was rate-limited and the second succeeded through `provider-backup`. One client request produced two upstream attempts.
 
 ![Requests, attempts and tokens](../images/llm-usage-en.png)
 

@@ -38,7 +38,7 @@
 
 ![團隊費用與預算](../images/llm-budget.png)
 
-以已授權的別名[傳送 Chat 請求](README.md#llm-start)，在「用量」比較請求數和嘗試次數。將回應標頭 `x-clever-request-id` 貼到「路由解释」。圖中首次嘗試遭限流，第二次由 `provider-backup` 成功處理。
+以獲准使用 `support-chat` 的權杖執行 [Python 範例](README.md#llm-start)。在「用量」比較請求數與嘗試次數。將程式印出的第一次請求的 `x-clever-request-id` 貼到「路由解释」。圖中首次嘗試遭限流，第二次由 `provider-backup` 成功處理。
 
 ![請求與嘗試次數](../images/llm-usage.png)
 

@@ -38,7 +38,7 @@
 
 ![팀 비용과 예산](../images/llm-budget-en.png)
 
-허용된 별칭으로 [Chat 요청](README.md#llm-start)을 보냅니다. **Usage**에서 요청 수와 시도 횟수를 비교합니다. 응답 헤더 `x-clever-request-id` 값을 **Explain routing**에 입력하세요. 예시에서는 첫 시도가 제한되고 두 번째에 `provider-backup`이 성공했습니다.
+`support-chat` 사용 권한이 있는 토큰으로 [Python 예제](README.md#llm-start)를 실행합니다. **Usage**에서 요청 수와 시도 횟수를 비교하고 첫 번째 요청에서 출력된 `x-clever-request-id`를 **Explain routing**에 붙여 넣으세요. 예시에서는 첫 시도가 제한되고 두 번째에 `provider-backup`이 성공했습니다.
 
 ![요청 및 시도 횟수](../images/llm-usage-en.png)
 

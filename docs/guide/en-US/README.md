@@ -144,11 +144,13 @@ https://your-clever-host.example/console/
 Before migrating from AISIX OSS, compare the [LLM contracts](../../llm-aisix-matrix/README.md) and the [later changes](../../llm-aisix-matrix/evidence.md) for your providers. Each gateway replica enforces its own RPM and concurrency limits. Database accounting can share TPM and daily token reservations.
 
 1. Start one gateway for this example. Sign in to `/console/` as a platform administrator and open **LLM gateway → Platform catalog**.
-2. Add an upstream provider URL and credential in **Providers**. Create a `chat` alias in **Model aliases**, select its provider, and enter the upstream model ID. For team-scoped access, use **Manage team access** on the alias to grant it to a team. Changing a provider URL with a stored key requires replacing or clearing the key.
-3. In **Platform catalog → Caller tokens**, create a named token and grant `chat`. Save the token value in a secret manager when it appears. An empty model list grants no models. To rotate, issue a replacement token, switch clients, and revoke the old token. Under **Granted models**, edit the selected models or suspend and reactivate the same token. The existing bearer, usage history and quotas stay associated with its caller ID.
+2. Add an upstream provider URL and credential in **Providers**. Create a `support-chat` alias in **Model aliases**, select its provider, and enter the upstream model ID. For team-scoped access, use **Manage team access** on the alias to grant it to a team. Changing a provider URL with a stored key requires replacing or clearing the key.
+3. In **Platform catalog → Caller tokens**, create a named token and grant `support-chat`. Save the token value in a secret manager when it appears. An empty model list grants no models. To rotate, issue a replacement token, switch clients, and revoke the old token. Under **Granted models**, edit the selected models or suspend and reactivate the same token. The existing bearer, usage history and quotas stay associated with its caller ID.
 4. Under **Quotas**, select a model or enter the caller token ID. Save any positive RPM, concurrency, TPM and UTC daily token limits. Blank fields clear limits. **Usage** accepts model and caller filters. Platform catalog access requires global `llm.manage`. Team reads require team `llm.read`, and team changes require `llm.manage`. Token administration requires an authorized management session.
 
 Install the OpenAI Python SDK. Set `CLEVER_BASE_URL` to the gateway origin and `CLEVER_CALLER_TOKEN` to the caller token.
+
+The example sends two Chat requests to `support-chat`. It prints the first request’s `x-clever-request-id` before sending a separate streaming request.
 
 ```python
 import os
@@ -157,8 +159,10 @@ from openai import OpenAI
 with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
             api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
     print([m.id for m in client.models.list().data])
-    chat = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
-    print(client.chat.completions.create(**chat).choices[0].message.content)
+    chat = {"model": "support-chat", "messages": [{"role": "user", "content": "Hello"}]}
+    response = client.chat.completions.with_raw_response.create(**chat)
+    print("x-clever-request-id", response.headers["x-clever-request-id"])
+    print(response.parse().choices[0].message.content)
     with client.chat.completions.create(**chat, stream=True,
             stream_options={"include_usage": True}) as stream:
         for chunk in stream:

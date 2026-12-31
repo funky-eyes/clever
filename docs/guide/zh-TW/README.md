@@ -144,11 +144,13 @@ https://your-clever-host.example/console/
 從 AISIX OSS 移轉前，請依供應商核對 [LLM 行為對照表](../../llm-aisix-matrix/README.md)與[後續變更](../../llm-aisix-matrix/evidence.md)。各閘道副本分別限制每分鐘要求數與並行數。資料庫計量模式可共用每分鐘及每日的 Token 預留額度。
 
 1. 本例啟動一個閘道。平台管理員登入 `/console/`，開啟 **LLM 网关 → 平台目录**。
-2. 在供應商頁籤設定上游網址和金鑰。建立模型別名 `chat`，選擇供應商並填寫上游模型 ID，如需團隊隔離，可透過 **管理团队授权** 將模型授權給團隊。已有金鑰時，變更目的網址須同時替換或清除金鑰。
-3. 在 **平台目录** 的呼叫方權杖頁籤建立權杖，選取已授權的 `chat`，並將僅顯示一次的值儲存到祕密管理工具。模型清單為空時無法呼叫任何模型。輪替時先簽發新權杖並切換用戶端，再撤銷舊權杖。 在 **模型授權** 中可修改允許的模型、暫停或恢復同一個權杖。恢復後可沿用原權杖值，用量和配額仍以原呼叫方 ID 歸集。
+2. 在供應商頁籤設定上游網址和金鑰。建立模型別名 `support-chat`，選擇供應商並填寫上游模型 ID，如需團隊隔離，可透過 **管理团队授权** 將模型授權給團隊。已有金鑰時，變更目的網址須同時替換或清除金鑰。
+3. 在 **平台目录** 的呼叫方權杖頁籤建立權杖，選取已授權的 `support-chat`，並將僅顯示一次的值儲存到祕密管理工具。模型清單為空時無法呼叫任何模型。輪替時先簽發新權杖並切換用戶端，再撤銷舊權杖。 在 **模型授權** 中可修改允許的模型、暫停或恢復同一個權杖。恢復後可沿用原權杖值，用量和配額仍以原呼叫方 ID 歸集。
 4. 在配額分頁選擇模型或輸入權杖 ID，以正整數設定 RPM、並行數、TPM 和 UTC 每日 token 上限。留白會清除該限制。用量可依模型與呼叫方篩選。平台目錄需要全域 `llm.manage`。團隊讀取需要該團隊的 `llm.read`，寫入需要 `llm.manage`，權杖管理需要已授權的管理工作階段。
 
 安裝 OpenAI Python SDK，將閘道根網址設為 `CLEVER_BASE_URL`，將權杖設為 `CLEVER_CALLER_TOKEN`。
+
+範例會向 `support-chat` 傳送兩次 Chat 請求。程式會先印出第一次請求的 `x-clever-request-id`，再另外發出一次串流請求。
 
 ```python
 import os
@@ -157,8 +159,10 @@ from openai import OpenAI
 with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
             api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
     print([m.id for m in client.models.list().data])
-    chat = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
-    print(client.chat.completions.create(**chat).choices[0].message.content)
+    chat = {"model": "support-chat", "messages": [{"role": "user", "content": "Hello"}]}
+    response = client.chat.completions.with_raw_response.create(**chat)
+    print("x-clever-request-id", response.headers["x-clever-request-id"])
+    print(response.parse().choices[0].message.content)
     with client.chat.completions.create(**chat, stream=True,
             stream_options={"include_usage": True}) as stream:
         for chunk in stream:

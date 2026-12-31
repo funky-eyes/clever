@@ -144,11 +144,13 @@ https://your-clever-host.example/console/
 从 AISIX OSS 迁移前，请按供应商核对 [LLM 行为对照表](../../llm-aisix-matrix/README.md)与[后续变更](../../llm-aisix-matrix/evidence.md)。各网关副本独立限制每分钟请求数和并发数。数据库计量模式可共享每分钟和每日的令牌预留。
 
 1. 本例启动一个网关。平台管理员登录 `/console/`，打开 **LLM 网关 → 平台目录**。
-2. 在 **供应商** 中配置上游地址和密钥。在 **模型别名** 中创建 `chat`，选择供应商并填写上游模型 ID。如需团队隔离，可在 **管理团队授权** 中将模型授权给团队。修改已有密钥的上游地址时，需同时替换或清除密钥。
-3. 在 **平台目录 → 调用方令牌** 中创建令牌，选择已授权的 `chat`，并把仅显示一次的令牌保存到密钥管理工具。模型列表为空时无法调用任何模型。轮换时先签发新令牌并切换客户端，再撤销旧令牌。 在 **已授权模型** 中可修改允许的模型、暂停或恢复同一个令牌。原令牌值仍可用于恢复后的调用，用量和配额继续按原调用方 ID 归集。
+2. 在 **供应商** 中配置上游地址和密钥。在 **模型别名** 中创建 `support-chat`，选择供应商并填写上游模型 ID。如需团队隔离，可在 **管理团队授权** 中将模型授权给团队。修改已有密钥的上游地址时，需同时替换或清除密钥。
+3. 在 **平台目录 → 调用方令牌** 中创建令牌，选择已授权的 `support-chat`，并把仅显示一次的令牌保存到密钥管理工具。模型列表为空时无法调用任何模型。轮换时先签发新令牌并切换客户端，再撤销旧令牌。 在 **已授权模型** 中可修改允许的模型、暂停或恢复同一个令牌。原令牌值仍可用于恢复后的调用，用量和配额继续按原调用方 ID 归集。
 4. 在 **配额** 选择模型或输入调用方令牌 ID，填写正整数 RPM、并发、TPM 或 UTC 日 token 上限；留空会清除该项。通过 **用量** 按模型和调用方筛选。平台目录需要全局 `llm.manage`；团队读取需要该团队的 `llm.read`，修改需要 `llm.manage`。令牌管理要求有权限的管理会话。
 
 安装 OpenAI Python SDK，将网关根地址写入 `CLEVER_BASE_URL`，调用方令牌写入 `CLEVER_CALLER_TOKEN`。
+
+示例向 `support-chat` 发送两次 Chat 请求。脚本先打印第一次请求的 `x-clever-request-id`，再单独发起一次流式请求。
 
 ```python
 import os
@@ -157,8 +159,10 @@ from openai import OpenAI
 with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
             api_key=os.environ["CLEVER_CALLER_TOKEN"], max_retries=0) as client:
     print([m.id for m in client.models.list().data])
-    chat = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
-    print(client.chat.completions.create(**chat).choices[0].message.content)
+    chat = {"model": "support-chat", "messages": [{"role": "user", "content": "Hello"}]}
+    response = client.chat.completions.with_raw_response.create(**chat)
+    print("x-clever-request-id", response.headers["x-clever-request-id"])
+    print(response.parse().choices[0].message.content)
     with client.chat.completions.create(**chat, stream=True,
             stream_options={"include_usage": True}) as stream:
         for chunk in stream:
