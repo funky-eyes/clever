@@ -71,12 +71,8 @@ final class PostgresLlmQuotaBatch {
                 : null;
     }
 
-    void apply(Connection c) throws SQLException {
-        if (!quotas.isEmpty()) applyQuotas(c);
-        if (!rates.isEmpty()) applyRates(c);
-    }
-
-    private void applyQuotas(Connection c) throws SQLException {
+    void applyQuotas(Connection c) throws SQLException {
+        if (quotas.isEmpty()) return;
         // Lock in the same CALLER, MODEL, TARGET order as single-attempt settlement.
         // Advance stale windows but never charge an old receipt to the new window or rewind a future slot.
         String sql =
@@ -111,7 +107,8 @@ final class PostgresLlmQuotaBatch {
         }
     }
 
-    private void applyRates(Connection c) throws SQLException {
+    void applyRates(Connection c) throws SQLException {
+        if (rates.isEmpty()) return;
         // Fixed request windows only. Policy replacement holds this same row lock through counter deletion.
         String sql =
                 """

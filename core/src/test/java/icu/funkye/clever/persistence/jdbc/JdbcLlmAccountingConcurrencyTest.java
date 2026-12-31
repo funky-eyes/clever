@@ -86,6 +86,89 @@ class JdbcLlmAccountingConcurrencyTest {
         external(StandardDatabaseDialect.MYSQL, "MYSQL");
     }
 
+    private static void policyDuringDeferredBatch(DataSource db, boolean delete) throws Exception {
+        String team = new JdbcIdentityStore(db)
+                .createTeam("batch-rate-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        var policy = new JdbcLlmQuotaPolicies(db)
+                .create(
+                        team,
+                        LlmQuotaPolicy.fromJson(
+                                """
+                                {"name":"batch","window":"day","max_requests":5}
+                                """));
+        var replacement = LlmQuotaPolicy.fromJson(
+                """
+                {"name":"batch","window":"hour","max_requests":5}
+                """);
+        var usd = LlmSpendStore.Currency.USD;
+        var price = new LlmSpendStore.Pricing(
+                1, new LlmSpendStore.Price(usd, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE));
+        // An active team budget is required for PostgreSQL to commit the batch without fallback.
+        new JdbcLlmUsageStore(db).spend().replaceBudget(team, new LlmSpendStore.Budget(0, usd, BigDecimal.TEN));
+        long started;
+        try (var c = db.getConnection()) {
+            started = JdbcLlmQuotaStore.now(c);
+        }
+        var window = policy.definition().window();
+        var rate = new JdbcLlmQuotaSnapshot.DeferredRate(
+                policy.id(), policy.version(), team, window, window.slot(started));
+        var receipt = new icu.funkye.clever.llm.LlmUsageEvent.AttemptCompleted(
+                new LlmUsageStore.Key(UUID.randomUUID().toString(), 1),
+                "caller",
+                transientModel(team),
+                false,
+                started,
+                60_000,
+                false,
+                null,
+                null,
+                price,
+                List.of(),
+                List.of(rate),
+                SUCCESS,
+                new LlmUsageStore.Counts(8, 3, 2L, 11),
+                null,
+                25,
+                4L,
+                false,
+                false);
+        assertThat(JdbcLlmUsageStore.batchable(receipt)).isTrue();
+
+        // The editor owns the scope. If the batch already owns the policy at INSERT, the usage FK closes the cycle.
+        var writerReady = new CountDownLatch(1);
+        var batchAtScope = new CountDownLatch(1);
+        String mutation = delete ? "DELETE FROM clever_llm_rate_policy" : "UPDATE clever_llm_rate_policy";
+        var policies = new JdbcLlmQuotaPolicies(wrap(db, (sql, phase) -> {
+            if (phase.equals("before") && sql.stripLeading().startsWith(mutation)) {
+                writerReady.countDown();
+                await(batchAtScope);
+            }
+        }));
+        var usage = new JdbcLlmUsageStore(wrap(db, (sql, phase) -> {
+            if (phase.equals("before") && sql.startsWith(JdbcLlmUsageStore.USAGE_COLUMNS)) batchAtScope.countDown();
+        }));
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var writer = pool.submit(() -> {
+                if (delete) policies.delete(team, policy.id(), policy.version());
+                else policies.replace(team, policy.id(), policy.version(), replacement);
+                return true;
+            });
+            try {
+                await(writerReady);
+                var batch = pool.submit(() -> usage.recordBatch(List.of(receipt)));
+                assertThat(writer.get(10, TimeUnit.SECONDS)).isTrue();
+                assertThat(batch.get(10, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                batchAtScope.countDown();
+            }
+        }
+        assertRows(db, "clever_llm_usage", "request_id", receipt.requestId(), 1);
+        assertRows(db, "clever_llm_spend", "request_id", receipt.requestId(), 1);
+        assertRows(db, "clever_llm_rate_counter", "policy_id", policy.id(), 0);
+        assertRows(db, "clever_llm_rate_policy", "id", policy.id(), delete ? 0 : 1);
+    }
+
     private static void policyDuringDeferredRate(DataSource db, boolean delete) throws Exception {
         var team = new JdbcIdentityStore(db)
                 .createTeam("rate-race-" + UUID.randomUUID(), "", null, List.of())
@@ -340,9 +423,9 @@ class JdbcLlmAccountingConcurrencyTest {
         }
         // Probe after each selected membership and again after INSERT, before the writer commits.
         var observed = new ArrayList<List<String>>();
-        var policies = new JdbcLlmQuotaPolicies(wrap(db, (sql, phase) -> {
+        var probed = wrap(db, (sql, phase) -> {
             if (!phase.equals("after")
-                    || !(sql.contains("FROM clever_team_member")
+                    || !((sql.contains("FROM clever_team_member") && sql.contains("FOR UPDATE"))
                             || sql.stripLeading().startsWith("INSERT INTO clever_llm_rate_policy"))) return;
             var locked = new ArrayList<String>();
             try (var peer = db.getConnection()) {
@@ -363,16 +446,20 @@ class JdbcLlmAccountingConcurrencyTest {
                         peer.rollback(); // A failed NOWAIT aborts the PostgreSQL transaction.
                     }
                 }
-                try (var s = statement(peer, "SELECT id FROM clever_team WHERE id=? FOR UPDATE NOWAIT", team);
-                        var row = s.executeQuery()) {
-                    assertThat(row.next()).isTrue();
+                // Only policy edits must leave the team unlocked. An additive membership INSERT can hold its FK.
+                if (!sql.startsWith("SELECT 1 FROM clever_team_member")) {
+                    try (var s = statement(peer, "SELECT id FROM clever_team WHERE id=? FOR UPDATE NOWAIT", team);
+                            var row = s.executeQuery()) {
+                        assertThat(row.next()).isTrue();
+                    }
+                    peer.rollback();
                 }
-                peer.rollback();
                 observed.add(locked);
             } catch (SQLException failure) {
                 throw new AssertionError(failure);
             }
-        }));
+        });
+        var policies = new JdbcLlmQuotaPolicies(probed);
         policies.create(
                 team,
                 LlmQuotaPolicy.fromJson(
@@ -391,6 +478,34 @@ class JdbcLlmAccountingConcurrencyTest {
         var both = ids.subList(0, 2);
         assertThat(observed).containsExactly(direct, direct, List.of(ids.get(0)), both, both);
         assertThat(policies.get(team, saved.id())).isEqualTo(saved);
+        // The "selector-" login sorts after either UUID but belongs to the lower ID.
+        String alias = identities.findUserById(ids.get(0)).orElseThrow().username();
+        var reverse = List.of(
+                new icu.funkye.clever.auth.MemberSeed(ids.get(1), "viewer"),
+                new icu.funkye.clever.auth.MemberSeed(alias, "viewer"),
+                new icu.funkye.clever.auth.MemberSeed(ids.get(0), "developer"));
+        // The additive team API must use the same canonical order, even for a reversed login/ID batch.
+        observed.clear();
+        var members = new JdbcIdentityStore(probed);
+        var added = members.addTeamMembers(team, reverse);
+        assertThat(added)
+                .extracting(icu.funkye.clever.auth.TeamMemberRecord::userId)
+                .containsExactlyInAnyOrderElementsOf(both);
+        assertThat(observed).containsExactly(List.of(ids.get(0)), both);
+        try (var c = db.getConnection()) {
+            for (String id : both) {
+                try (var s = statement(
+                                c,
+                                "SELECT role_name FROM clever_user_role WHERE user_id=? AND scope_type='TEAM' AND scope_id=? ORDER BY role_name",
+                                id,
+                                team);
+                        var rows = s.executeQuery()) {
+                    var roles = new ArrayList<String>();
+                    while (rows.next()) roles.add(rows.getString(1));
+                    assertThat(roles).containsExactly("developer", "viewer");
+                }
+            }
+        }
     }
 
     private static void checkPolicyScopeOwnership(DataSource db) throws Exception {
@@ -1340,6 +1455,8 @@ class JdbcLlmAccountingConcurrencyTest {
                 checkLockedTeamBudget(db, dialect == StandardDatabaseDialect.POSTGRESQL);
             }
             if (dialect == StandardDatabaseDialect.POSTGRESQL) {
+                policyDuringDeferredBatch(db, false);
+                policyDuringDeferredBatch(db, true);
                 PostgresLlmBudgetGuardScenario.verify(db);
                 checkCallerBudgetAdmission(db);
                 // Exercise both result sets and post-wait visibility when pgjdbc sends a

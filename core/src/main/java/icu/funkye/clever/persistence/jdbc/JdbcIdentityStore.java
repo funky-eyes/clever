@@ -315,7 +315,7 @@ public final class JdbcIdentityStore implements IdentityStore {
                 addMembership(connection, id, creatorUserId);
                 ensureRoleAssignment(connection, creatorUserId, "team_admin", RoleCatalog.Scope.TEAM, id);
             }
-            for (MemberSeed seed : seeds) addSeed(connection, id, seed);
+            addSeeds(connection, id, seeds);
             return findTeam(connection, id).orElseThrow();
         });
     }
@@ -333,8 +333,7 @@ public final class JdbcIdentityStore implements IdentityStore {
         if (members == null || members.isEmpty()) throw new IllegalArgumentException("members must not be empty");
         return inTransaction(connection -> {
             requireTeam(connection, teamId);
-            LinkedHashSet<String> affectedUserIds = new LinkedHashSet<>();
-            for (MemberSeed seed : members) affectedUserIds.add(addSeed(connection, teamId, seed));
+            var affectedUserIds = addSeeds(connection, teamId, members);
             List<TeamMemberRecord> affected = new ArrayList<>();
             for (TeamMemberRecord member : listMembers(connection, teamId)) {
                 if (affectedUserIds.contains(member.userId())) affected.add(member);
@@ -788,17 +787,27 @@ public final class JdbcIdentityStore implements IdentityStore {
             scoped.computeIfAbsent(scopeId, ignored -> new LinkedHashSet<>()).add(permission);
     }
 
-    private static String addSeed(Connection connection, String teamId, MemberSeed seed) throws Exception {
-        // Canonical IDs win over aliases: a username may legally equal another user's UUID.
-        UserRecord user = findById(connection, seed.identifier()).orElse(null);
-        if (user == null) user = findByLogin(connection, seed.identifier()).orElse(null);
-        if (user == null) throw new IllegalArgumentException("Unknown team member: " + seed.identifier());
-        addMembership(connection, teamId, user.id());
-        if (!lockMembership(connection, teamId, user.id())) {
-            throw new IllegalStateException("Team membership disappeared before role assignment");
+    private static Set<String> addSeeds(Connection connection, String teamId, List<MemberSeed> seeds) throws Exception {
+        // Resolve aliases first. Match the membership lock order of admin transfers and quota selectors.
+        var rolesByUser = new java.util.TreeMap<String, List<String>>();
+        for (MemberSeed seed : seeds) {
+            // Canonical IDs win over aliases: a username may legally equal another user's UUID.
+            UserRecord user = findById(connection, seed.identifier()).orElse(null);
+            if (user == null) user = findByLogin(connection, seed.identifier()).orElse(null);
+            if (user == null) throw new IllegalArgumentException("Unknown team member: " + seed.identifier());
+            rolesByUser.computeIfAbsent(user.id(), ignored -> new ArrayList<>()).add(seed.role());
         }
-        ensureRoleAssignment(connection, user.id(), seed.role(), RoleCatalog.Scope.TEAM, teamId);
-        return user.id();
+        for (var entry : rolesByUser.entrySet()) {
+            String userId = entry.getKey();
+            addMembership(connection, teamId, userId);
+            if (!lockMembership(connection, teamId, userId)) {
+                throw new IllegalStateException("Team membership disappeared before role assignment");
+            }
+            for (String role : entry.getValue()) {
+                ensureRoleAssignment(connection, userId, role, RoleCatalog.Scope.TEAM, teamId);
+            }
+        }
+        return rolesByUser.keySet();
     }
 
     private static void addMembership(Connection connection, String teamId, String userId) throws SQLException {
