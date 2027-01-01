@@ -265,10 +265,14 @@ class JvmRestartEvidenceTest(unittest.TestCase):
 
     def test_dual_rc_crash_recovery_reuses_jvm_smoke_before_native_compilation(self):
         workflow = (ROOT / ".github/workflows/release-candidate.yml").read_text()
-        smoke = workflow.index('smoke-native.sh "$jar"')
+        smoke = workflow.index('smoke-native.sh "$jvm_launcher"')
         restart_step = workflow.index("python3 scripts/smoke_jvm_restart.py")
         native = workflow.index("      - name: Build exact Native Image")
         self.assertLess(smoke, restart_step)
+        self.assertIn('jvm_launcher="$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm/bin/clever"', workflow)
+        self.assertEqual(2, workflow[:native].count('--launcher "$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm/bin/clever"'))
+        self.assertLess(workflow.index('distribution/package.py build --runtime jvm'), smoke)
+        self.assertEqual(1, workflow.count('distribution/package.py build --runtime jvm'))
         restored = workflow.index("python3 scripts/smoke_mysql_backup_restore.py")
         self.assertLess(restart_step, restored)
         self.assertLess(restored, native)

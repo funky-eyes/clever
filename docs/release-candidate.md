@@ -86,7 +86,7 @@ The release workflow runs full JVM and cross-database acceptance, packaged JVM s
 The exact-candidate Native smoke must also perform a genuine QUIC TLS handshake with ALPN `h3`, followed by `GET /health` and authenticated MCP `POST /mcp` `server/discover` and `tools/list` over HTTP/3. Before accepting those positive responses, both TCP and HTTP/3 probes must demonstrate that missing and invalid Bearer tokens are rejected with HTTP 401; the TCP probe must also reject anonymous management `GET /tools`. Manual and RC Native smoke require `CLEVER_AUTH_REQUIRED=true`, and the packaged JVM RC gate independently checks anonymous management rejection. A successful authenticated call alone is not evidence that authentication remains enforced. After registration of the local smoke Tool, the Native binary must also pass authenticated HTTP/3 `tools/call` and verify the fixture result (not just a UDP port-bind check). Both TCP curl and the HTTP/3 client verify the generated `CLEVER_TLS_CERT` as their explicit local trust anchor and require hostname verification. The RC packaged JVM TLS probe likewise uses `curl --cacert`, and `CLEVER_SMOKE_INSECURE_TLS=true` is rejected before starting a Native smoke. An isolated `aioquic==1.3.0` probe is installed before native compilation only in the manual Native diagnostics and RC workflows; the RC tests its packaged JVM HTTP/3 route before building Native. The probe's version is written to release provenance. A missing HTTP/3 client, missing configured probe port when HTTP/3 is enabled, failed handshake, unexpected version, or failed HTTP/3 response must block GA. This is independent of the TCP/TLS and native JNI gates.
 
 The workflow produces six exact-candidate assets: the four raw evidence files below, plus
-`clever-<version>-jvm-linux-amd64.tar.gz` and
+`clever-<version>-jvm.tar.gz` and
 `clever-<version>-aot-linux-amd64.tar.gz` assembled without rebuilding either runtime.
 
 - shaded `clever-core-<version>.jar`
@@ -139,8 +139,8 @@ Verify the uploaded manifest SHA/tree/version against the canonical commit befor
 ## Two deployment formats
 
 The exact-candidate JVM and Native Image binaries are inputs to
-`distribution/package.py`, which creates versioned, deterministic Linux-amd64
-JVM and AOT deployment tarballs. The release workflow unpacks the AOT
+`distribution/package.py`, which creates one deterministic JVM tarball and a separate
+tarball for each verified AOT target. Both RC workflows exercise the installed JVM package before any Native build. The Linux, macOS and Windows jobs verify the JVM archive digest and exercise startup using the same artifact without rebuilding. The release workflow unpacks the AOT
 tarball before its existing full native runtime protocol smoke, so the
 strict JNI/QUIC/HTTP3/PostgreSQL/MCP gate exercises the exact installed package
 rather than an unpackaged binary. The JVM RC similarly exercises the

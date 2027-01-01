@@ -79,17 +79,18 @@ def jar_main_class(manifest: bytes) -> str | None:
     return attributes.get("main-class")
 
 
-def verify_elf64(stream, payload_size: int) -> None:
-    """Validate ELF64 x86_64 load segments without executing the archive.
+def verify_elf64(stream, payload_size: int, *, platform: str = "linux-amd64") -> None:
+    """Validate Linux ELF64 machine and load segments without executing the archive.
 
     Reading to the end also exposes truncated compressed tar members. This
     check complements, but never replaces, exact-candidate binary smoke.
     """
-    invalid_header = "Native payload is not a complete linux-amd64 ELF executable"
+    machine = {"linux-amd64": 62, "linux-arm64": 183}.get(platform)
+    invalid_header = f"Native payload is not a complete {platform} ELF executable"
     header = stream.read(64)
     if (len(header) != 64 or header[:7] != b"\x7fELF\x02\x01\x01"
             or struct.unpack_from("<H", header, 16)[0] not in (2, 3)
-            or struct.unpack_from("<H", header, 18)[0] != 62
+            or struct.unpack_from("<H", header, 18)[0] != machine
             or struct.unpack_from("<I", header, 20)[0] != 1
             or struct.unpack_from("<H", header, 52)[0] != 64
             or struct.unpack_from("<H", header, 54)[0] != 56
@@ -153,7 +154,7 @@ def verify_artifacts(directory: Path, *, sha: str, tree: str, version: str,
     checksum_name = "release-checksums.sha256"
     raw_files = {jar_name, native_name, manifest_name}
     distribution_files = (
-        {f"clever-{version}-jvm-linux-amd64.tar.gz",
+        {f"clever-{version}-jvm.tar.gz",
          f"clever-{version}-aot-linux-amd64.tar.gz"}
         if distributions_dir is not None else set()
     )

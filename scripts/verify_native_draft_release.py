@@ -37,7 +37,7 @@ def verify_native_draft(release: dict, tag_ref: dict, directory: Path,
         f"clever-{version}-linux-amd64.tar.gz",
         "release-candidate.txt",
         "release-checksums.sha256",
-        f"clever-{version}-jvm-linux-amd64.tar.gz",
+        f"clever-{version}-jvm.tar.gz",
         f"clever-{version}-aot-linux-amd64.tar.gz",
     }
     if not directory.is_dir() or {p.name for p in directory.iterdir()} != files:

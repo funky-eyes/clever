@@ -1,5 +1,5 @@
 #!/bin/sh
-# Identical operator interface for Linux JVM and GraalVM AOT distributions.
+# Identical operator interface for JVM and GraalVM AOT distributions.
 set -eu
 umask 077
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -59,11 +59,41 @@ proc_starttime() {
   ' "/proc/$1/stat"
 }
 
+# BSD ps has no NUL-delimited argv. Match the entire launch suffix, including
+# a unique JVM option and this installation's exact JAR or classpath root.
+# Read the start time and command from a single snapshot of this PID only.
+darwin_process() {
+  snapshot=$(LC_ALL=C ps -ww -p "$1" -o lstart= -o state= -o command= 2>/dev/null) || return 1
+  read -r day month date clock year state command_line <<EOF
+$snapshot
+EOF
+  case "$state" in ''|Z*|X*) return 1;; esac
+  current_stamp="$day-$month-$date-$clock-$year"
+  [ -n "$command_line" ]
+}
+
 # PID reuse fence plus command identity; never terminate an unrelated process.
+host=$(uname -s)
+
 owned_pid() {
-  [ -f "$PID_FILE" ] || return 1
-  read -r pid stamp < "$PID_FILE" || return 1
-  case "$pid" in ''|*[!0-9]*) return 1;; esac
+  [ ! -L "$RUN_DIR" ] && [ ! -L "$PID_FILE" ] && [ -f "$PID_FILE" ] || return 1
+  read -r pid stamp marker < "$PID_FILE" || return 1
+  case "$pid" in ''|0*|1|*[!0-9]*) return 1;; esac
+  if [ "$host" = Darwin ]; then
+    darwin_process "$pid" && [ "$stamp" = "$current_stamp" ] || return 1
+    if [ "$KIND" = jvm ]; then
+      case "$marker" in ''|*[!0-9a-f]*) return 1;; esac
+      [ "${#marker}" -eq 32 ] || return 1
+      case "$command_line" in
+        *" -Dclever.launch=$marker -jar $JAR"|\
+        *" -Dclever.launch=$marker -cp $JAR:"*" icu.funkye.clever.CleverApplication") return 0;;
+      esac
+    else
+      case "$command_line" in "$NATIVE -XX:StackSize="*) return 0;; esac
+    fi
+    return 1
+  fi
+  [ -z "$marker" ] || return 1
   case "$stamp" in ''|*[!0-9]*) return 1;; esac
   [ -r "/proc/$pid/cmdline" ] || return 1
   current_stamp=$(proc_starttime "$pid") || return 1
@@ -366,10 +396,15 @@ start_background() {
     return 0
   fi
   load_environment
-  # This release launcher uses Linux /proc for both PID-reuse and exact command
-  # identity. Never start a process that cannot later be identified and stopped.
-  if [ ! -r "/proc/$$/stat" ] || [ ! -r "/proc/$$/cmdline" ]; then
-    echo "background lifecycle requires Linux /proc; use 'run' in the foreground" >&2
+  marker=
+  if [ "$host" = Darwin ]; then
+    darwin_process "$$" || { echo "cannot inspect macOS process identity" >&2; return 2; }
+    if [ "$KIND" = jvm ]; then
+      marker=$(od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')
+      [ "${#marker}" -eq 32 ] || { echo "cannot create launch identifier" >&2; return 2; }
+    fi
+  elif [ ! -r "/proc/$$/stat" ] || [ ! -r "/proc/$$/cmdline" ]; then
+    echo "background lifecycle requires Linux /proc or macOS; use 'run' in the foreground" >&2
     return 2
   fi
   rm -f "$PID_FILE"
@@ -379,6 +414,7 @@ start_background() {
     else
       set -- -jar "$JAR"
     fi
+    if [ -n "$marker" ]; then set -- "-Dclever.launch=$marker" "$@"; fi
     if [ -n "$JVM_AES_KEY_SCHEDULE_OPTION" ]; then
       set -- "$JVM_AES_KEY_SCHEDULE_OPTION" "$@"
     fi
@@ -387,7 +423,7 @@ start_background() {
       nohup "$JAVA_CMD" "$JVM_GC_FLAG" "$JVM_HEADER_FLAG" "$JVM_INITIAL_HEAP_FLAG" "$JVM_MAX_HEAP_FLAG" \
         ${JVM_SMALL_HEAP_FLAG:+"$JVM_SMALL_HEAP_FLAG"} "-Xss$JVM_XSS" "$@" \
         > /dev/null 2>> "$LOG_DIR/clever.log" < /dev/null &
-      echo "$!" > "$RUN_DIR/clever.pid.pending"
+      echo "$!" > "$LOCK/pending"
     )
   else
     (
@@ -399,15 +435,21 @@ start_background() {
       else
         set -- "$@" "-XX:MaximumHeapSizePercent=$AOT_MAX_HEAP_PERCENT"
       fi
-      nohup "$NATIVE" "$@" > /dev/null 2>> "$LOG_DIR/clever.log" < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending"
+      nohup "$NATIVE" "$@" > /dev/null 2>> "$LOG_DIR/clever.log" < /dev/null & echo "$!" > "$LOCK/pending"
     )
   fi
-  read -r pid < "$RUN_DIR/clever.pid.pending"
-  rm -f "$RUN_DIR/clever.pid.pending"
+  read -r pid < "$LOCK/pending"
+  rm -f "$LOCK/pending"
   case "$pid" in ''|*[!0-9]*) echo "failed to start Clever" >&2; return 1;; esac
-  stamp=$(proc_starttime "$pid" 2>/dev/null || true)
+  if [ "$host" = Darwin ]; then
+    stamp=
+    if darwin_process "$pid"; then stamp="$current_stamp"; fi
+  else
+    stamp=$(proc_starttime "$pid" 2>/dev/null || true)
+  fi
   [ -n "$stamp" ] || { echo "Clever exited before startup; see logs/clever.log" >&2; return 1; }
-  printf '%s %s\n' "$pid" "$stamp" > "$PID_FILE"
+  printf '%s %s%s\n' "$pid" "$stamp" "${marker:+ $marker}" > "$LOCK/state"
+  mv "$LOCK/state" "$PID_FILE"
   sleep 1
   if ! owned_pid; then
     rm -f "$PID_FILE"

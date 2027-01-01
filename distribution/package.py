@@ -31,6 +31,13 @@ LINUX_AMD64_TRANSPORTS = {
     "META-INF/native/libnetty_transport_native_epoll_x86_64.so",
     "META-INF/native/libnetty_transport_native_io_uring42_x86_64.so",
 }
+PORTABLE_JVM_TRANSPORTS = LINUX_AMD64_TRANSPORTS | {
+    *(name.replace("x86_64", "aarch_64") for name in LINUX_AMD64_TRANSPORTS),
+    "META-INF/native/libnetty_quiche42_osx_x86_64.jnilib",
+    "META-INF/native/libnetty_quiche42_osx_aarch_64.jnilib",
+    "META-INF/native/netty_quiche42_windows_x86_64.dll",
+}
+TARGETS = {"jvm": ("portable",), "aot": ("linux-amd64", "linux-arm64", "darwin-arm64")}
 LANGUAGES = ("en-US", "zh-CN", "ja-JP", "ko-KR", "zh-TW")
 # Only reviewed walkthrough assets belong in the offline installer.
 CONSOLE_VIEWS = (
@@ -70,8 +77,8 @@ def digest(data: bytes) -> str:
 def validate_identity(runtime: str, platform: str, version: str, sha: str, tree: str,
                       *, snapshot: bool = False, release_grade: bool = False,
                       worktree: bool = False) -> None:
-    if runtime not in PAYLOADS or platform != "linux-amd64":
-        raise DistributionError("only JVM/AOT linux-amd64 candidates are supported in v1")
+    if platform not in TARGETS.get(runtime, ()):
+        raise DistributionError(f"unsupported {runtime} platform: {platform}")
     if worktree and (snapshot or release_grade):
         raise DistributionError("worktree mode cannot be combined with snapshot or release-grade packaging")
     if snapshot and (runtime != "jvm" or release_grade):
@@ -86,7 +93,49 @@ def validate_identity(runtime: str, platform: str, version: str, sha: str, tree:
             raise DistributionError("SHA and tree must be exact lowercase 40-character Git IDs")
 
 
-def validate_payload(runtime: str, payload: bytes) -> None:
+def verify_darwin_arm64(payload: bytes) -> None:
+    """Require a thin, little-endian macOS arm64 Mach-O executable with a file-backed entry."""
+    invalid = "invalid darwin-arm64 Mach-O payload"
+    if len(payload) < 32:
+        raise EvidenceError(invalid)
+    magic, cpu, _, kind, count, size, _, _ = struct.unpack_from("<8I", payload)
+    end = 32 + size
+    if ((magic, cpu, kind) != (0xfeedfacf, 0x0100000c, 2) or end > len(payload)
+            or count > size // 8):
+        raise EvidenceError(invalid)
+    pos = 32
+    entry = None
+    macos = False
+    text_end = 0
+    for _ in range(count):
+        if pos + 8 > end:
+            raise EvidenceError(invalid)
+        cmd, length = struct.unpack_from("<II", payload, pos)
+        if length < 8 or length % 8 or pos + length > end:
+            raise EvidenceError(invalid)
+        if cmd == 0x19:  # LC_SEGMENT_64
+            if length < 72:
+                raise EvidenceError(invalid)
+            name, _, memsize, offset, filesz, _, prot, sections, _ = struct.unpack_from(
+                "<16sQQQQIIII", payload, pos + 8)
+            if length != 72 + 80 * sections or offset + filesz > len(payload) or filesz > memsize:
+                raise EvidenceError(invalid)
+            if name.rstrip(b"\0") == b"__TEXT" and offset == 0 and prot & 4:
+                text_end = filesz
+        elif cmd == 0x80000028:  # LC_MAIN
+            if length != 24 or entry is not None:
+                raise EvidenceError(invalid)
+            entry = struct.unpack_from("<Q", payload, pos + 8)[0]
+        elif cmd == 0x32:  # LC_BUILD_VERSION, PLATFORM_MACOS
+            if length < 24 or macos or struct.unpack_from("<I", payload, pos + 8)[0] != 1:
+                raise EvidenceError(invalid)
+            macos = True
+        pos += length
+    if pos != end or not macos or entry is None or not end <= entry < text_end:
+        raise EvidenceError(invalid)
+
+
+def validate_payload(runtime: str, payload: bytes, platform: str) -> None:
     try:
         if runtime == "jvm":
             with zipfile.ZipFile(io.BytesIO(payload)) as jar:
@@ -111,28 +160,30 @@ def validate_payload(runtime: str, payload: bytes) -> None:
                     raise DistributionError("JVM candidate is not Java 25 bytecode")
                 if jar.testzip() is not None:
                     raise DistributionError("JVM candidate has a corrupt ZIP member")
+                native = [i.filename for i in entries if i.file_size and not i.is_dir()]
+                invalid = {name for name in PORTABLE_JVM_TRANSPORTS if native.count(name) != 1}
+                if invalid:
+                    raise DistributionError("missing or ambiguous required portable JVM transports: "
+                                            + ", ".join(sorted(invalid)))
+        elif platform == "darwin-arm64":
+            verify_darwin_arm64(payload)
         else:
-            verify_elf64(io.BytesIO(payload), len(payload))
+            verify_elf64(io.BytesIO(payload), len(payload), platform=platform)
     except (OSError, EOFError, zipfile.BadZipFile, KeyError, EvidenceError) as exc:
         raise DistributionError(f"invalid {runtime} runtime payload") from exc
 
 
 def archive_name(version: str, runtime: str, platform: str, *, worktree: bool = False) -> str:
     suffix = "-worktree" if worktree else ""
-    return f"clever-{version}-{runtime}-{platform}{suffix}.tar.gz"
+    target = "jvm" if runtime == "jvm" else f"aot-{platform}"
+    return f"clever-{version}-{target}{suffix}.tar.gz"
 
 
 def expected_files(runtime: str, version: str, platform: str, sha: str, tree: str,
                    payload: bytes, *, snapshot: bool = False,
                    worktree: bool = False) -> dict[str, tuple[bytes, int]]:
     validate_identity(runtime, platform, version, sha, tree, snapshot=snapshot, worktree=worktree)
-    validate_payload(runtime, payload)
-    if worktree and runtime == "jvm":
-        with zipfile.ZipFile(io.BytesIO(payload)) as jar:
-            missing = LINUX_AMD64_TRANSPORTS.difference(jar.namelist())
-        if missing:
-            raise DistributionError("JVM JAR is missing required Linux-amd64 transports: "
-                                    + ", ".join(sorted(missing)))
+    validate_payload(runtime, payload, platform)
     files: dict[str, bytes] = {
         "bin/clever": (ROOT / "distribution/bin/clever").read_bytes(),
         "conf/clever.env.example": (ROOT / "distribution/conf/clever.env.example").read_bytes(),
@@ -150,6 +201,9 @@ def expected_files(runtime: str, version: str, platform: str, sha: str, tree: st
         "meta/runtime": (runtime + "\n").encode("ascii"),
         PAYLOADS[runtime]: payload,
     }
+    if runtime == "jvm":
+        for name in ("bin/clever.cmd", "bin/clever.ps1"):
+            files[name] = (ROOT / "distribution" / name).read_bytes()
     # Users must be able to read all five guides after extracting the binary.
     # These members are verified byte-for-byte just like the runtime payload.
     for name in GUIDE_FILES:
@@ -329,7 +383,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("build", "verify"))
     parser.add_argument("--runtime", required=True, choices=tuple(PAYLOADS))
-    parser.add_argument("--platform", default="linux-amd64")
+    parser.add_argument("--platform", help="JVM: portable (default). AOT: linux-amd64 (default), linux-arm64 or darwin-arm64")
     parser.add_argument("--version", required=True)
     parser.add_argument("--sha")
     parser.add_argument("--tree")
@@ -343,6 +397,8 @@ def main() -> int:
     mode.add_argument("--worktree", action="store_true",
                       help="use the checkout's HEAD as the base for a local distribution")
     args = parser.parse_args()
+    if args.platform is None:
+        args.platform = TARGETS[args.runtime][0]
     if args.worktree:
         if args.sha is not None or args.tree is not None or args.release_grade:
             parser.error("--worktree is incompatible with --sha, --tree and --release-grade")

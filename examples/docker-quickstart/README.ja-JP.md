@@ -20,7 +20,7 @@ Docker 28 より前のバージョンでは、ループバックに公開した�
 Linux x86-64 で確認済みの **0.4.0 JVM リリース候補** を試すには、承認済みの検証記録にあるアーカイブの SHA-256 を `REVIEWED_SHA256` に設定します。以下のコマンドでローカルファイルとマニフェストを検証してから `clever-local-demo:0.4.0` をビルドします。起動方法はどちらか一方を選びます。
 
 ```sh
-./examples/docker-quickstart/run.sh --candidate ./clever-0.4.0-jvm-linux-amd64.tar.gz "$REVIEWED_SHA256"
+./examples/docker-quickstart/run.sh --candidate ./clever-0.4.0-jvm.tar.gz "$REVIEWED_SHA256"
 ```
 
 固定された公開ビルドを使う場合は、以下を実行します。

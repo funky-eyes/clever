@@ -476,11 +476,17 @@
         <clever.distribution.runtime>jvm</clever.distribution.runtime>
         <clever.distribution.payload>${project.build.directory}/${project.build.finalName}.jar</clever.distribution.payload>
       </properties>
-      <!-- Include the target Linux libraries when assembling on another OS. -->
+      <!-- The portable JVM archive must carry the same classifiers on every build host. -->
       <dependencies>
         <dependency><groupId>io.netty</groupId><artifactId>netty-transport-native-io_uring</artifactId><version>${netty.version}</version><classifier>linux-x86_64</classifier><scope>runtime</scope></dependency>
         <dependency><groupId>io.netty</groupId><artifactId>netty-transport-native-epoll</artifactId><version>${netty.version}</version><classifier>linux-x86_64</classifier><scope>runtime</scope></dependency>
         <dependency><groupId>io.netty</groupId><artifactId>netty-codec-native-quic</artifactId><version>${netty.version}</version><classifier>linux-x86_64</classifier><scope>runtime</scope></dependency>
+        <dependency><groupId>io.netty</groupId><artifactId>netty-transport-native-io_uring</artifactId><version>${netty.version}</version><classifier>linux-aarch_64</classifier><scope>runtime</scope></dependency>
+        <dependency><groupId>io.netty</groupId><artifactId>netty-transport-native-epoll</artifactId><version>${netty.version}</version><classifier>linux-aarch_64</classifier><scope>runtime</scope></dependency>
+        <dependency><groupId>io.netty</groupId><artifactId>netty-codec-native-quic</artifactId><version>${netty.version}</version><classifier>linux-aarch_64</classifier><scope>runtime</scope></dependency>
+        <dependency><groupId>io.netty</groupId><artifactId>netty-codec-native-quic</artifactId><version>${netty.version}</version><classifier>osx-x86_64</classifier><scope>runtime</scope></dependency>
+        <dependency><groupId>io.netty</groupId><artifactId>netty-codec-native-quic</artifactId><version>${netty.version}</version><classifier>osx-aarch_64</classifier><scope>runtime</scope></dependency>
+        <dependency><groupId>io.netty</groupId><artifactId>netty-codec-native-quic</artifactId><version>${netty.version}</version><classifier>windows-x86_64</classifier><scope>runtime</scope></dependency>
       </dependencies>
       <build>
         <plugins>

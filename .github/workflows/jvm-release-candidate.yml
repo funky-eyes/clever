@@ -35,6 +35,10 @@ jobs:
 
   jvm-candidate:
     needs: spotless
+    outputs:
+      launcher_artifact: ${{ steps.candidate_artifact.outputs.artifact-id }}
+      installer_sha: ${{ steps.installer.outputs.sha256 }}
+      candidate_sha: ${{ steps.candidate.outputs.sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
@@ -212,14 +216,14 @@ jobs:
         run: |
           set -euo pipefail
           tree=$(git rev-parse HEAD^{tree})
-          python3 distribution/package.py build --runtime jvm --platform linux-amd64 \
+          python3 distribution/package.py build --runtime jvm --platform portable \
             --version "$EXPECTED_VERSION" --sha "$EXPECTED_SHA" --tree "$tree" \
             --payload "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
             --out-dir dist-artifacts
-          python3 distribution/package.py verify --runtime jvm --platform linux-amd64 \
+          python3 distribution/package.py verify --runtime jvm --platform portable \
             --version "$EXPECTED_VERSION" --sha "$EXPECTED_SHA" --tree "$tree" \
             --payload "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
-            --archive "dist-artifacts/clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"
+            --archive "dist-artifacts/clever-$EXPECTED_VERSION-jvm.tar.gz"
 
       # Generate one-time release credentials; mask secrets before exposing them
       # to subsequent JVM and Native smoke steps through GITHUB_ENV.
@@ -275,8 +279,8 @@ jobs:
             -keyout "$CLEVER_TLS_KEY" -out "$CLEVER_TLS_CERT" \
             -subj '/CN=localhost' \
             -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' >/dev/null 2>&1
-          tar -C "$RUNNER_TEMP" -xzf             "dist-artifacts/clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"
-          launcher="$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm-linux-amd64/bin/clever"
+          tar -C "$RUNNER_TEMP" -xzf "dist-artifacts/clever-$EXPECTED_VERSION-jvm.tar.gz"
+          launcher="$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm/bin/clever"
           test -x "$launcher"
           ./scripts/smoke-native.sh "$launcher"
 
@@ -303,7 +307,7 @@ jobs:
           test -s "$jar"
           python3 scripts/smoke_jvm_restart.py \
             --jar "$jar" \
-            --launcher "$RUNNER_TEMP/clever-${{ steps.candidate.outputs.version }}-jvm-linux-amd64/bin/clever" \
+            --launcher "$RUNNER_TEMP/clever-${{ steps.candidate.outputs.version }}-jvm/bin/clever" \
             --log "${{ runner.temp }}/clever-jvm-restart.log"
 
       # Release-only: snapshot the populated MySQL from the completed smoke,
@@ -332,7 +336,7 @@ jobs:
           python3 scripts/smoke_mysql_backup_restore.py \
             --mysql-container "${{ job.services.mysql.id }}" \
             --jar "$jar" \
-            --launcher "$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm-linux-amd64/bin/clever" \
+            --launcher "$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm/bin/clever" \
             --log "${{ runner.temp }}/clever-mysql-backup-restore.log"
       # PostgreSQL-first GA: exercise the same frozen JVM candidate using
       # authenticated MCP, then a logical restore into a *different* database.
@@ -367,10 +371,10 @@ jobs:
           docker exec "${{ job.services.postgres.id }}" psql -U clever -d postgres \
             --no-psqlrc -v ON_ERROR_STOP=1 -c 'CREATE DATABASE clever_release_pg OWNER clever'
           jar="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
-          launcher="$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm-linux-amd64/bin/clever"
+          launcher="$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm/bin/clever"
           test -s "$jar"
           test -x "$launcher"
-          test -z "$(find "$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm-linux-amd64/libs" -type f -print -quit)"
+          test -z "$(find "$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm/libs" -type f -print -quit)"
           ./scripts/smoke-native.sh "$launcher"
 
       - name: Verify isolated PostgreSQL backup restoration on JVM archive
@@ -392,7 +396,7 @@ jobs:
           python3 scripts/smoke_postgres_backup_restore.py \
             --postgres-container "${{ job.services.postgres.id }}" \
             --jar "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
-            --launcher "$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm-linux-amd64/bin/clever" \
+            --launcher "$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm/bin/clever" \
             --log "$RUNNER_TEMP/clever-release-postgres-restore.log"
           echo "Exact JVM candidate PostgreSQL restore PASS: persisted Gateway/Tools and auth fence; not PITR/HA/soak" >> "$GITHUB_STEP_SUMMARY"
 
@@ -450,9 +454,9 @@ jobs:
           NETTY_VERSION: ${{ steps.candidate.outputs.netty_version }}
         run: |
           set -euo pipefail
-          archive="clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"
+          archive="clever-$EXPECTED_VERSION-jvm.tar.gz"
           test -s "dist-artifacts/$archive"
-          python3 distribution/package.py verify --runtime jvm --platform linux-amd64 \
+          python3 distribution/package.py verify --runtime jvm --platform portable \
             --version "$EXPECTED_VERSION" --sha "$EXPECTED_SHA" \
             --tree "$(git rev-parse HEAD^{tree})" \
             --payload "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
@@ -489,8 +493,12 @@ jobs:
           python3 scripts/verify_release_legal.py --root . --release-grade \
             "${legal_args[@]}" \
             --expected-archive-count 1 \
-            --archive "dist-artifacts/clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"
+            --archive "dist-artifacts/clever-$EXPECTED_VERSION-jvm.tar.gz"
           echo "LICENSE/NOTICE: source/archive byte integrity PASS; independent third-party notices remain a separate distribution check." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Bind native host startup tests to the verified JVM archive
+        id: installer
+        run: echo "sha256=$(sha256sum release-artifacts/*-jvm.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Upload verified JVM candidate artifact
         id: candidate_artifact
@@ -593,3 +601,11 @@ jobs:
             echo "Maven Shade collision evidence SHA-256: $(sha256sum "$audit_dir/clever-shade-overlaps.json" | cut -d ' ' -f 1)"
             echo "Audit evidence requires independent legal review."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  portable:
+    needs: jvm-candidate
+    uses: ./.github/workflows/portable-jvm.yml
+    with:
+      artifact: ${{ needs.jvm-candidate.outputs.launcher_artifact }}
+      sha256: ${{ needs.jvm-candidate.outputs.installer_sha }}
+      ref: ${{ needs.jvm-candidate.outputs.candidate_sha }}

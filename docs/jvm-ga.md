@@ -13,7 +13,7 @@ freezing a JVM candidate.
 Check the files from one verified workflow run together. After publication,
 the same files should be available in the 0.4.0 entry on [GitHub Releases](https://github.com/funky-eyes/clever/releases).
 
-- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-0.4.0-jvm.tar.gz`
 - `clever-core-0.4.0.jar`
 - `jvm-candidate.txt`
 - `jvm-checksums.sha256`
@@ -130,9 +130,11 @@ The workflow **must not run Native Image** or package any native executable. The
 
 ## JVM and AOT deployment packages
 
-The `distribution/` packager on `main` assembles separate Linux-amd64 JVM
-and AOT installers from exact candidate inputs. Both use the common launcher,
+The `distribution/` packager on `main` assembles a portable JVM installer
+and platform-specific AOT installers from exact candidate inputs. Both use the common launcher,
 configuration template and operations layout.
+For the candidate after RC1, require the same verified archive digest in the Linux, macOS and Windows launcher jobs. They test foreground startup, managed restart and stop, HTTP health and anonymous rejection with disposable H2. This does not qualify every CPU or native transport. Preserve the RC1 tag, files and checksums.
+
 The JVM RC unpacks the *actual* JVM tarball and runs its required strict
 Logback/MySQL/QUIC/HTTP3/MCP smoke through `bin/clever run`. The same
 installed package is then restarted against the populated database after
@@ -160,7 +162,7 @@ repackage or promote old candidate artifacts.
 The exact JVM RC artifact holds four files:
 
 - `clever-core-<VERSION>.jar`
-- `clever-<VERSION>-jvm-linux-amd64.tar.gz` — Seata-style, installable JVM distribution
+- `clever-<VERSION>-jvm.tar.gz` — Seata-style, installable JVM distribution
 - `jvm-candidate.txt` — SHA, tree, frozen Maven version, JVM runtime, Netty and Ant Design 6.6.5 versions, pinned HTTP/3 probe and toolchains/DB images
 - `jvm-checksums.sha256` — digests for the JAR, provenance and JVM deployment tarball
 

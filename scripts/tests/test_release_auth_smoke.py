@@ -159,7 +159,7 @@ class NativeAuthenticationContractTest(unittest.TestCase):
                 self.assertIn("CLEVER_AUTH_REQUIRED: 'true'", body)
                 self.assertNotIn("CLEVER_AUTH_REQUIRED: 'false'", body)
         self.assertEqual(1, manual.count("CLEVER_AUTH_REQUIRED: 'true'"))
-        shared = './scripts/smoke-native.sh "$jar"'
+        shared = './scripts/smoke-native.sh "$jvm_launcher"'
         self.assertIn(shared, release)
         self.assertLess(release.index(shared),
                         release.index("      - name: Build exact Native Image"))

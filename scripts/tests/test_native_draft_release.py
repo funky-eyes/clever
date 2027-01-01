@@ -24,7 +24,7 @@ class NativeDraftReleaseTest(unittest.TestCase):
             f"clever-{VERSION}-linux-amd64.tar.gz",
             "release-candidate.txt",
             "release-checksums.sha256",
-            f"clever-{VERSION}-jvm-linux-amd64.tar.gz",
+            f"clever-{VERSION}-jvm.tar.gz",
             f"clever-{VERSION}-aot-linux-amd64.tar.gz",
         ]
         for name in self.names:

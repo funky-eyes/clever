@@ -39,7 +39,7 @@
 
 </details>
 
-**Clever 0.4.0 JVM · 发布预览** · Linux x86-64 · GraalVM JDK 25 · [发布说明](docs/releases/0.4.0.md)
+**Clever 0.4.0 JVM · 发布预览** · Linux / macOS / Windows · GraalVM JDK 25 · [发布说明](docs/releases/0.4.0.md)
 
 [LLM 记账](docs/llm-replica-contract.md#choose-a-billing-topology)默认使用 `memory`，只允许一个网关接收推理流量。多活时，在每个实例设置 `CLEVER_LLM_ACCOUNTING_MODE=database` 并连接同一可写主库，即可共享每分钟 Token 额度（TPM）、每日 Token 额度和预算预留。每分钟请求数（RPM）、条件限流和并发上限仍按实例计算。
 
@@ -75,13 +75,15 @@
 >
 > 导入 OpenAPI 示例并验证只读访问。Docker 默认用脚本锁定的已发布 JVM 包在本机构建镜像。预览 0.4.0 时，请使用 `--candidate` 并提供本地候选包及已核验的 SHA-256 校验值。
 
-准备 Linux x86-64 主机和 GraalVM JDK 25。下方示例使用 OpenSSL 生成初始登录凭据。
+准备 GraalVM JDK 25。以下命令适用于 Linux 和 macOS，使用 OpenSSL 生成初始登录凭据。
+
+从 RC1 的下一版候选开始，Linux、macOS 和 Windows 共用一个 JVM 包。macOS 用 `shasum -a 256 -c jvm-checksums.sha256` 校验。Windows 请按 [PowerShell 安装步骤](distribution/README.md#windows) 操作，用 `.\bin\clever.cmd run` 启动。两个入口都支持 `start`、`status`、`restart` 和 `stop`。
 
 ### 1. 下载、校验并解压 JVM 安装包
 
 0.4.0 正式发布后，从 [GitHub Releases](https://github.com/funky-eyes/clever/releases) 的 0.4.0 条目下载以下四个文件，放入同一目录。发布前体验请使用同一次已验证的 0.4.0 候选构建产物。
 
-- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-0.4.0-jvm.tar.gz`
 - `clever-core-0.4.0.jar`
 - `jvm-candidate.txt`
 - `jvm-checksums.sha256`
@@ -95,8 +97,8 @@ sha256sum -c jvm-checksums.sha256
 三项校验全部通过后，核对 `jvm-candidate.txt` 中的版本、提交和源码树，再解压安装包。
 
 ```sh
-tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
-cd clever-0.4.0-jvm-linux-amd64
+tar -xzf clever-0.4.0-jvm.tar.gz
+cd clever-0.4.0-jvm
 ```
 
 <a id="配置并在本机运行"></a>
@@ -132,7 +134,7 @@ EOF
 
 ### 3. 启动 Clever 并检查健康状态
 
-保存 `conf/clever.properties` 后，在解压得到的安装目录 `clever-0.4.0-jvm-linux-amd64/` 下运行以下命令。
+保存 `conf/clever.properties` 后，在解压得到的安装目录 `clever-0.4.0-jvm/` 下运行以下命令。
 
 ```sh
 ./bin/clever run

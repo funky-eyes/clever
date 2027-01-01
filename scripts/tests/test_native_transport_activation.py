@@ -115,6 +115,19 @@ class NativeTransportActivationTest(unittest.TestCase):
             raise AssertionError("HTTP/3 core fixture missing")
         self.assert_mutation_fails(mutate, "must use the BOM-managed compile dependency")
 
+    def test_release_profile_is_independent_of_the_build_host(self):
+        root = ET.parse(policy.POM).getroot()
+        deps = element(profile(root, "release"), "dependencies")
+        actual = {(policy.value(dep, "artifactId"), policy.value(dep, "classifier")) for dep in deps}
+        for classifier in ("linux-x86_64", "linux-aarch_64", "osx-x86_64", "osx-aarch_64", "windows-x86_64"):
+            self.assertIn(("netty-codec-native-quic", classifier), actual)
+            def remove_native(pom):
+                dependencies = element(profile(pom, "release"), "dependencies")
+                dependencies.remove(next(dep for dep in dependencies
+                                         if policy.value(dep, "classifier") == classifier
+                                         and policy.value(dep, "artifactId") == "netty-codec-native-quic"))
+            self.assert_mutation_fails(remove_native, "release: netty-codec-native-quic")
+
     def test_quic_cannot_move_to_unreviewed_os_profile(self):
         def mutate(root):
             profiles = element(root, "profiles")

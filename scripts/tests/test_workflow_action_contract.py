@@ -135,6 +135,7 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
                 "graalvm-jvm.yml",
                 "jvm-release-candidate.yml",
                 "native-image.yml",
+                "portable-jvm.yml",
                 "release-candidate.yml",
                 "spotless-check.yml",
                 "storage-matrix.yml",
@@ -181,6 +182,15 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
                 expected_jobs = {"spotless", *gated_jobs}
                 if routine:
                     expected_jobs.add("changes")
+                if routine or name.endswith("release-candidate.yml"):
+                    expected_jobs.add("portable")
+                    portable = jobs.get("portable", "")
+                    self.assertIn("    needs: " + gated_jobs[0] + "\n", portable)
+                    self.assertIn("uses: ./.github/workflows/portable-jvm.yml", portable)
+                    self.assertIn("outputs.launcher_artifact", portable)
+                    self.assertNotIn("continue-on-error", portable)
+                    self.assertNotIn("-jvm-linux-amd64", source)
+                    self.assertNotIn("-$runtime-linux-amd64", source)
                 self.assertEqual(expected_jobs, jobs.keys())
                 self.assertIn("    uses: ./.github/workflows/spotless-check.yml\n", jobs["spotless"])
                 if routine:
@@ -274,9 +284,21 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
         for name in ("native-image.yml", "graalvm-jvm.yml"):
             with self.subTest(workflow=name):
                 text = (WORKFLOWS / name).read_text()
-                self.assertEqual(1, text.count(f"uses: actions/upload-artifact@{UPLOAD}"))
+                expected = 2 if name == "graalvm-jvm.yml" else 1
+                self.assertEqual(expected, text.count(f"uses: actions/upload-artifact@{UPLOAD}"))
         for name in ("storage-matrix.yml", "validate-resource-policy-041.yml"):
             self.assertNotIn("actions/upload-artifact", (WORKFLOWS / name).read_text())
+
+    def test_portable_smoke_reuses_one_archive_on_native_hosts(self):
+        workflow = (WORKFLOWS / "portable-jvm.yml").read_text()
+        self.assertIn("workflow_call:", workflow)
+        for runner in ("ubuntu-24.04", "macos-15", "windows-2025"):
+            self.assertIn(runner, workflow)
+        self.assertIn("artifact-ids: ${{ inputs.artifact }}", workflow)
+        self.assertIn("scripts/tests/check_portable_jvm.py", workflow)
+        self.assertIn("version: '25.4'", workflow)
+        for unexpected in ("mvn ", "continue-on-error", "build-native", "upload-artifact@"):
+            self.assertNotIn(unexpected, workflow)
 
     def test_release_workflows_use_read_only_artifact_storage(self):
         for name in ("jvm-release-candidate.yml", "release-candidate.yml"):
@@ -376,7 +398,7 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
         # Native RC checksum file covers the two deployable tarballs as well
         # as raw evidence. Validate it both locally and after artifact download.
         self.assertIn(") >> release-artifacts/release-checksums.sha256", workflow)
-        self.assertIn('"clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"', workflow)
+        self.assertIn('"clever-$EXPECTED_VERSION-jvm.tar.gz"', workflow)
         self.assertIn('"clever-$EXPECTED_VERSION-aot-linux-amd64.tar.gz"', workflow)
         self.assertIn("--distributions-dir dist-artifacts", workflow)
         self.assertIn('--distributions-dir "$RUNNER_TEMP/native-downloaded"', workflow)
@@ -417,7 +439,7 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
                       step("Run full JVM and real-database acceptance suite"))
 
         jvm_smoke = step("Smoke packaged JVM artifact on GraalVM 25")
-        self.assertIn('./scripts/smoke-native.sh "$jar"', jvm_smoke)
+        self.assertIn('./scripts/smoke-native.sh "$jvm_launcher"', jvm_smoke)
         for required in (
             "CLEVER_SMOKE_RUNTIME: jvm",
             "CLEVER_DB_DIALECT: mysql",
@@ -516,7 +538,7 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
         end_marker = "\n      - name: Build exact Native Image"
         self.assertEqual(1, release.count(marker))
         smoke = release.split(marker, 1)[1].split(end_marker, 1)[0]
-        self.assertIn('./scripts/smoke-native.sh "$jar"', smoke)
+        self.assertIn('./scripts/smoke-native.sh "$jvm_launcher"', smoke)
         self.assertIn("CLEVER_SMOKE_RUNTIME: jvm", smoke)
         self.assertIn("CLEVER_DB_DIALECT: mysql", smoke)
         self.assertIn("clever_release_jvm", smoke)
@@ -534,7 +556,7 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
     def test_exact_candidate_jvm_and_native_smoke_require_runtime_logback_evidence(self):
         release = (WORKFLOWS / "release-candidate.yml").read_text()
         native = (ROOT / "scripts/smoke-native.sh").read_text()
-        shared = './scripts/smoke-native.sh "$jar"'
+        shared = './scripts/smoke-native.sh "$jvm_launcher"'
         validator = "python3 scripts/verify_logback_startup.py"
         self.assertIn(shared, release)
         self.assertLess(release.index(shared), release.index("      - name: Build exact Native Image"))

@@ -39,7 +39,7 @@ AI 인프라의 라우팅, 보안과 관측을 한곳에서.
 
 </details>
 
-**Clever 0.4.0 JVM · 출시 미리 보기** · Linux x86-64 · GraalVM JDK 25 · [릴리스 노트](docs/releases/0.4.0.md)
+**Clever 0.4.0 JVM · 출시 미리 보기** · Linux / macOS / Windows · GraalVM JDK 25 · [릴리스 노트](docs/releases/0.4.0.md)
 
 [LLM 사용량 관리](docs/llm-replica-contract.md#choose-a-billing-topology)의 기본 모드는 `memory`입니다. 이 모드에서는 게이트웨이 한 대만 추론 요청을 받아야 합니다. 여러 대가 동시에 요청을 받으려면 모든 인스턴스에 `CLEVER_LLM_ACCOUNTING_MODE=database`를 설정하고 쓰기 가능한 동일한 주 데이터베이스에 연결하세요. 분당 토큰 한도(TPM), 일일 토큰 한도와 예산 예약액을 공유할 수 있습니다. 분당 요청 수(RPM), 조건부 속도 제한과 동시 실행 한도는 인스턴스별로 적용됩니다.
 
@@ -76,13 +76,15 @@ AI 인프라의 라우팅, 보안과 관측을 한곳에서.
 >
 > OpenAPI 예제를 가져와 읽기 전용 접근을 확인합니다. 기본적으로 스크립트에 지정된 공개 JVM 배포본으로 로컬에서 Docker 이미지를 빌드합니다. 0.4.0을 미리 사용하려면 `--candidate`에 로컬 출시 후보 압축 파일과 검증된 SHA-256 값을 지정하세요.
 
-Linux x86-64와 GraalVM JDK 25를 준비하세요. 로컬 예제에서는 OpenSSL로 초기 로그인 정보를 생성합니다.
+GraalVM JDK 25를 준비하세요. 아래 명령은 Linux와 macOS용이며 OpenSSL로 초기 로그인 정보를 생성합니다.
+
+RC1 다음 후보 버전부터 Linux, macOS, Windows에서 같은 JVM 패키지를 사용합니다. macOS에서는 `shasum -a 256 -c jvm-checksums.sha256`으로 검증하세요. Windows에서는 [PowerShell 설치 절차](distribution/README.md#windows)에 따라 `.\bin\clever.cmd run`으로 시작하세요. 두 실행기 모두 `start`, `status`, `restart`, `stop`을 지원합니다.
 
 ### 1. JVM 설치 패키지 다운로드, 검증 및 압축 해제
 
 0.4.0이 출시되면 [GitHub Releases](https://github.com/funky-eyes/clever/releases)의 0.4.0 항목에서 아래 파일 네 개를 같은 디렉터리에 다운로드합니다. 출시 전에는 검증된 동일한 0.4.0 후보 빌드의 파일을 사용합니다.
 
-- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-0.4.0-jvm.tar.gz`
 - `clever-core-0.4.0.jar`
 - `jvm-candidate.txt`
 - `jvm-checksums.sha256`
@@ -96,8 +98,8 @@ sha256sum -c jvm-checksums.sha256
 세 체크섬이 모두 일치하고 `jvm-candidate.txt`의 버전, 커밋, 소스 트리가 올바른지 확인한 후 압축을 풉니다.
 
 ```sh
-tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
-cd clever-0.4.0-jvm-linux-amd64
+tar -xzf clever-0.4.0-jvm.tar.gz
+cd clever-0.4.0-jvm
 ```
 
 <a id="2-로컬-인스턴스-실행"></a>
@@ -133,7 +135,7 @@ EOF
 
 ### 3. Clever 시작 및 상태 확인
 
-`conf/clever.properties`를 저장한 후 압축을 푼 설치 디렉터리(`clever-0.4.0-jvm-linux-amd64/`)에서 다음 명령을 실행합니다.
+`conf/clever.properties`를 저장한 후 압축을 푼 설치 디렉터리(`clever-0.4.0-jvm/`)에서 다음 명령을 실행합니다.
 
 ```sh
 ./bin/clever run

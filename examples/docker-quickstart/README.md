@@ -30,7 +30,7 @@ remote Docker contexts. See [Docker port publishing](https://docs.docker.com/eng
 To try a reviewed **0.4.0 JVM candidate** on Linux x86-64, set `REVIEWED_SHA256` to the archive digest from the approved candidate evidence. Use the following command in place of the default launch. It checks the local archive and its manifest before building `clever-local-demo:0.4.0`. Obtain the archive and digest through trusted channels.
 
 ```sh
-./examples/docker-quickstart/run.sh --candidate ./clever-0.4.0-jvm-linux-amd64.tar.gz "$REVIEWED_SHA256"
+./examples/docker-quickstart/run.sh --candidate ./clever-0.4.0-jvm.tar.gz "$REVIEWED_SHA256"
 ```
 
 Use the following command for the pinned public build.

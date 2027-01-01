@@ -42,7 +42,7 @@ class DraftReleaseAcceptanceTest(unittest.TestCase):
         with self.assertRaises(DraftReleaseError):
             verify_draft_release(self.release, self.ref, self.root,
                                  sha=SHA, version=VERSION, expect_distribution=True)
-        name = f"clever-{VERSION}-jvm-linux-amd64.tar.gz"
+        name = f"clever-{VERSION}-jvm.tar.gz"
         target = self.root / name
         target.write_bytes(b"candidate-distribution")
         self.release["assets"].append({

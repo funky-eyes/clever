@@ -14,14 +14,16 @@ One user-facing service and configuration contract supports two runtimes.
 
 ## 0.4.0 JVM installer
 
-The Linux x86-64 installer bundles the POSIX launcher and `lib/clever-core.jar`. Supply GraalVM JDK 25.
+Starting with the candidate after RC1, Linux, macOS and Windows share one JVM installer. It includes `bin/clever`, `bin/clever.cmd` and `lib/clever-core.jar`. Published RC1 keeps its original filename, extraction directory and checksums. Supply GraalVM JDK 25.
 
 Once 0.4.0 is published on [GitHub Releases](https://github.com/funky-eyes/clever/releases), download these four files from the same release into one directory. For a preview, use all four files from one verified 0.4.0 candidate.
 
-- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-0.4.0-jvm.tar.gz`
 - `clever-core-0.4.0.jar`
 - `jvm-candidate.txt`
 - `jvm-checksums.sha256`
+
+On macOS use `shasum -a 256 -c jvm-checksums.sha256`. Windows users can follow the [PowerShell steps](#windows).
 
 ```sh
 sha256sum -c jvm-checksums.sha256
@@ -31,8 +33,8 @@ cat jvm-candidate.txt
 Check that all three digests pass and that `jvm-candidate.txt` identifies the expected version, commit and tree before extracting.
 
 ```sh
-tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
-cd clever-0.4.0-jvm-linux-amd64
+tar -xzf clever-0.4.0-jvm.tar.gz
+cd clever-0.4.0-jvm
 cmp lib/clever-core.jar ../clever-core-0.4.0.jar
 ```
 
@@ -40,7 +42,7 @@ Review the [0.4.0 release notes and upgrade guide](../docs/releases/0.4.0.md) be
 
 ### Configure and start Clever
 
-Stay in the extracted `clever-0.4.0-jvm-linux-amd64` directory. For a fresh deployment, create a private configuration from the bundled template.
+Stay in the extracted `clever-0.4.0-jvm` directory. For a fresh deployment, create a private configuration from the bundled template.
 
 ```sh
 (
@@ -67,10 +69,48 @@ curl -fsS http://127.0.0.1:6011/health
 
 Use the [local console](http://127.0.0.1:6011/console/) and sign in with the administrator credentials in `conf/clever.properties`. If you configured TLS or changed the address or port, use that endpoint for both the health check and console.
 
+## Windows
+
+Use a private directory on a local drive with write access restricted to the service account and administrators. Set `JAVA_HOME` to GraalVM JDK 25, or set `CLEVER_JAVA` to the full path to `java.exe`. Use Windows PowerShell 5.1 and the system `tar.exe`. Check the three digests and the exact candidate commit and tree before extracting.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$files = @('clever-0.4.0-jvm.tar.gz', 'clever-core-0.4.0.jar', 'jvm-candidate.txt')
+$lines = Get-Content .\jvm-checksums.sha256
+if ($lines.Count -ne $files.Count) { throw 'Unexpected manifest' }
+foreach ($file in $files) {
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+    if ($lines -cnotcontains "$hash  $file") { throw "Checksum mismatch for $file" }
+}
+Get-Content .\jvm-candidate.txt
+tar.exe -xzf .\clever-0.4.0-jvm.tar.gz
+if ($LASTEXITCODE) { throw 'Extraction failed' }
+Set-Location .\clever-0.4.0-jvm
+if (Test-Path .\conf\clever.properties) { throw 'Configuration already exists' }
+Copy-Item .\conf\clever.properties.example .\conf\clever.properties
+```
+
+Edit `conf\clever.properties` as described above. Use environment variables for JVM options and credentials. The launcher rejects a POSIX `conf\clever.env` on Windows. Keep the directory and files local, without junctions or symlinks. The command script calls the bundled PowerShell script under `RemoteSigned`. Follow your organization's signing policy for downloaded scripts.
+
+```powershell
+.\bin\clever.cmd run
+# For background operation, use start instead of run.
+.\bin\clever.cmd start
+.\bin\clever.cmd status
+Invoke-RestMethod http://127.0.0.1:6011/health
+.\bin\clever.cmd restart
+.\bin\clever.cmd stop
+```
+
+Use your configured HTTPS URL when TLS is enabled. The Windows launcher checks the recorded creation time, launch identifier and installation path against the process before stopping it. Windows background stop terminates the verified process and can skip JVM shutdown hooks. Drain traffic and pending writes first. For interactive graceful shutdown use `run` and Ctrl+C.
+
+The JVM archive checks for Linux and macOS QUIC libraries on x86-64 and ARM64 and Windows QUIC on x86-64. This inventory does not establish HTTP/3 availability on a given host. Windows ARM64 has no bundled QUIC library. The optional POSIX-only usage journal requires a compatible filesystem.
+
 ## Archive layout
 
-    clever-0.4.0-jvm-linux-amd64/
-      bin/clever                    common launcher
+    clever-0.4.0-jvm/
+      bin/clever                    Linux and macOS launcher
+      bin/clever.cmd, bin/clever.ps1 Windows launcher
       lib/clever-core.jar           shaded Java 25 JVM JAR
       libs/                         empty; operator-only external JDBC JARs
       conf/clever.env.example       operator template (no secrets)
@@ -103,7 +143,7 @@ empty `libs/` directory. After extracting the archive, independently obtain
 a compatible Connector/J 9.7.0 JAR under its own license and place it there:
 
 ```text
-clever-0.4.0-jvm-linux-amd64/
+clever-0.4.0-jvm/
   bin/clever
   lib/clever-core.jar
   libs/mysql-connector-j-9.7.0.jar  # copied by the operator; NOT in the archive
@@ -145,7 +185,7 @@ Java executable's `-version` output before starting a JVM service and refuses
 JDK 17/21/26 (or malformed/unusable versions) instead of deferring a classfile
 compatibility failure to the service. The AOT variant does not invoke Java or
 enforce any Java-version gate. The AOT distribution does not require Java but must
-run on a compatible Linux amd64 machine with required system libraries.
+match the operating system, CPU and system libraries of the host.
 No Native binary is built by this distribution generator.
 
 For Oracle GraalVM `25.4.4.1.1+1.1`, the JVM launcher excludes
@@ -226,8 +266,10 @@ process that renames itself to a name containing spaces or parentheses does
 not become an orphaned false-negative for `status`/`stop`. `start`, `stop`
 and `restart` share one lifecycle lock under `run/.clever.lock`: concurrent lifecycle
 operations fail closed rather than terminating a process while it starts.
-Managed background commands require Linux `/proc` process identity.
-On macOS, use foreground `./bin/clever run` and a supervisor to manage the process.
+On macOS, `./bin/clever start`, `status`, `restart` and `stop` use BSD `ps`
+to check the PID, start time and command of this installation. A unique JVM
+launch identifier distinguishes successive starts. On either system, `stop`
+sends SIGTERM and waits up to 30 seconds.
 A leftover lock after a crash must be investigated before manual removal.
 `status` checks the process identity but is not an HTTP health/readiness
 probe. Run the service under an external supervisor for automatic recovery.
@@ -285,10 +327,11 @@ mvn -P release-aot   # AOT, on Linux x86-64 with a Native Image toolchain
 ```
 
 Both profiles default to `clean package`. Add `-DskipTests` to skip test
-execution. The JVM profile includes the target Linux runtime libraries on any
-build host. The AOT profile uses Native Image to compile the gateway on Linux
-x86-64. Both profiles include the console and write a verified
-`core/target/distribution/clever-<version>-<runtime>-linux-amd64-worktree.tar.gz`.
+execution. Both profiles include the console and write verified archives under
+`core/target/distribution/`. The JVM profile includes the portable runtime libraries
+on every build host and produces `clever-<version>-jvm-worktree.tar.gz`.
+The AOT profile uses Native Image on Linux x86-64 and produces
+`clever-<version>-aot-linux-amd64-worktree.tar.gz`.
 
 Worktree archives use the Maven version, currently `0.4.0-SNAPSHOT` on `main`.
 Their manifest records the base Git commit and tree together with the packaged
@@ -300,11 +343,17 @@ explicit `--sha` and `--tree` for a JVM `x.y.z-SNAPSHOT` archive.
 
 ## From immutable release-candidate binaries
 
-The examples use the Linux amd64 packager on `main`. Set `VERSION` to the
-frozen version of the verified candidate. For this JVM release use `VERSION=0.4.0`.
+The JVM manifest records `platform=portable`. For pre-verified native inputs the
+packager accepts `linux-amd64`, `linux-arm64` or `darwin-arm64` and checks
+the ELF or Mach-O target. For example, `clever-0.4.0-aot-linux-arm64.tar.gz`
+and `clever-0.4.0-aot-darwin-arm64.tar.gz` each need their own matching binary.
+Only Linux amd64 currently has a Native release workflow. Each other target
+requires its own build and host acceptance before publication.
+
+Set `VERSION` to the frozen version of the verified candidate. For this JVM release use `VERSION=0.4.0`.
 
     python3 distribution/package.py build --runtime jvm \
-      --platform linux-amd64 --version "$VERSION" --sha "$SHA" --tree "$TREE" \
+      --platform portable --version "$VERSION" --sha "$SHA" --tree "$TREE" \
       --payload "core/target/clever-core-$VERSION.jar" --out-dir dist-artifacts
 
     python3 distribution/package.py build --runtime aot \
@@ -312,9 +361,9 @@ frozen version of the verified candidate. For this JVM release use `VERSION=0.4.
       --payload core/target/clever --out-dir dist-artifacts
 
     python3 distribution/package.py verify --runtime jvm \
-      --platform linux-amd64 --version "$VERSION" --sha "$SHA" --tree "$TREE" \
+      --platform portable --version "$VERSION" --sha "$SHA" --tree "$TREE" \
       --payload "core/target/clever-core-$VERSION.jar" \
-      --archive "dist-artifacts/clever-$VERSION-jvm-linux-amd64.tar.gz"
+      --archive "dist-artifacts/clever-$VERSION-jvm.tar.gz"
 
     python3 distribution/package.py verify --runtime aot \
       --platform linux-amd64 --version "$VERSION" --sha "$SHA" --tree "$TREE" \

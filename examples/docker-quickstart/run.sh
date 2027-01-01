@@ -59,15 +59,15 @@ actual=${actual%% *}
 [ "$actual" = "$expected" ] || { echo 'Release checksum mismatch.' >&2; exit 1; }
 if [ "$#" = 3 ]; then
   # Check identity after the caller-supplied digest matches the copied bytes.
-  manifest=$(tar -xOzf "$archive" clever-0.4.0-jvm-linux-amd64/meta/manifest.properties)
+  manifest=$(tar -xOzf "$archive" clever-0.4.0-jvm/meta/manifest.properties)
   printf '%s\n' "$manifest" | awk -F= '
     NF != 2 || seen[$1]++ || $1 == "source" { exit 1 }
     { field[$1] = $2 }
     END {
-      if (field["runtime"] != "jvm" || field["version"] != "0.4.0" || field["platform"] != "linux-amd64" ||
+      if (field["runtime"] != "jvm" || field["version"] != "0.4.0" || field["platform"] != "portable" ||
           length(field["sha"]) != 40 || field["sha"] !~ /^[0-9a-f]+$/ ||
           length(field["tree"]) != 40 || field["tree"] !~ /^[0-9a-f]+$/) exit 1
-    }' || { echo 'Expected a frozen Clever 0.4.0 linux-amd64 JVM candidate.' >&2; exit 1; }
+    }' || { echo 'Expected a frozen Clever 0.4.0 portable JVM candidate.' >&2; exit 1; }
 fi
 cp "$demo_dir/Dockerfile" "$demo_dir/demo.py" "$demo_dir/inventory.py" "$tmp_dir/"
 docker --host "$docker_endpoint" build --build-arg "CLEVER_SHA256=$expected" --tag "$image" "$tmp_dir"

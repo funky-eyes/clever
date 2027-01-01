@@ -328,7 +328,7 @@ class NativeQuicBuildContractTest(unittest.TestCase):
         self.assertIn("CLEVER_HTTP3_ENABLED: 'true'", workflow)
         self.assertIn("CLEVER_SMOKE_HTTP3_PORT: '18443'", workflow)
         self.assertLess(
-            workflow.index('./scripts/smoke-native.sh "$jar"'),
+            workflow.index('./scripts/smoke-native.sh "$jvm_launcher"'),
             workflow.index("      - name: Build exact Native Image"),
         )
         # RC delegates protocol evidence to the same strict JVM/Native gate.
@@ -450,7 +450,7 @@ class Http3ExactCandidateTrustContractTest(unittest.TestCase):
         self.assertIn("CLEVER_TLS_CERT: ${{ runner.temp }}/clever-release-jvm-http3.crt", workflow)
         self.assertIn("openssl req -x509 -newkey rsa:2048", workflow)
         self.assertIn('-keyout "$CLEVER_TLS_KEY" -out "$CLEVER_TLS_CERT"', workflow)
-        self.assertLess(workflow.index('./scripts/smoke-native.sh "$jar"'),
+        self.assertLess(workflow.index('./scripts/smoke-native.sh "$jvm_launcher"'),
                         workflow.index("      - name: Build exact Native Image"))
         self.assertIn('if [ -z "${CLEVER_TLS_CERT:-}" ] || [ ! -r "$CLEVER_TLS_CERT" ]; then', smoke)
         self.assertIn('--ca-cert "$CLEVER_TLS_CERT"', smoke)
@@ -529,7 +529,7 @@ class NativeTcpTlsTrustContractTest(unittest.TestCase):
             self.assertNotIn("CLEVER_SMOKE_INSECURE_TLS: 'true'", workflow)
             self.assertIn("CLEVER_SMOKE_BASE_URL: https://127.0.0.1:8080", workflow)
         self.assertIn("CLEVER_SMOKE_BASE_URL: https://127.0.0.1:18080", rc)
-        self.assertIn('./scripts/smoke-native.sh "$jar"', rc)
+        self.assertIn('./scripts/smoke-native.sh "$jvm_launcher"', rc)
         self.assertNotIn("curl -kfsS", rc)
         self.assertIn('command curl --cacert "$CLEVER_TLS_CERT" "$@"', smoke)
         self.assertIn('if [ "${CLEVER_SMOKE_INSECURE_TLS:-false}" = "true" ]; then', smoke)

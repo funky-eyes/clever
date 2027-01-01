@@ -34,7 +34,7 @@ def verify_draft_release(release: dict, tag_ref: dict, directory: Path,
 
     expected = {f"clever-core-{version}.jar", "jvm-candidate.txt", "jvm-checksums.sha256"}
     if expect_distribution:
-        expected.add(f"clever-{version}-jvm-linux-amd64.tar.gz")
+        expected.add(f"clever-{version}-jvm.tar.gz")
     if not directory.is_dir():
         raise DraftReleaseError("draft asset directory is missing")
     disk_files = {entry.name for entry in directory.iterdir()}

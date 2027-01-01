@@ -20,7 +20,7 @@ Docker 28 以前的版本可能让同一网络段上的其他主机访问发布�
 在 Linux x86-64 上试用已复核的 **0.4.0 JVM 候选包** 时，从可信的候选审查记录取得压缩包的 SHA-256，赋给 `REVIEWED_SHA256`。在仓库根目录运行下方命令。脚本先校验本地文件和包内清单，再构建 `clever-local-demo:0.4.0`。两种启动方式选其一。
 
 ```sh
-./examples/docker-quickstart/run.sh --candidate ./clever-0.4.0-jvm-linux-amd64.tar.gz "$REVIEWED_SHA256"
+./examples/docker-quickstart/run.sh --candidate ./clever-0.4.0-jvm.tar.gz "$REVIEWED_SHA256"
 ```
 
 如需运行脚本锁定的公开构建，使用下方命令。
