@@ -102,7 +102,7 @@ Invoke-RestMethod http://127.0.0.1:6011/health
 .\bin\clever.cmd stop
 ```
 
-Use your configured HTTPS URL when TLS is enabled. Background JVM output goes to `logs\clever-stdout.log` and errors to `logs\clever.log`. Application logs use `CLEVER_LOG_HOME`, which defaults to `$HOME\logs\clever`.
+Use your configured HTTPS URL when TLS is enabled. Windows starts the background JVM in an independent hidden console. Application logs use `CLEVER_LOG_HOME`, which defaults to `$HOME\logs\clever`. For startup diagnostics before application logging begins, use `run`.
 
 The Windows launcher checks the recorded creation time, launch identifier and installation path against the process before stopping it. Windows background stop terminates the verified process and can skip JVM shutdown hooks. Drain traffic and pending writes first. For interactive graceful shutdown use `run` and Ctrl+C.
 

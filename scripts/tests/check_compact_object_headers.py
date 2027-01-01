@@ -59,7 +59,7 @@ public class CleverApplication {
                                         capture_output=True, text=True, timeout=30, check=True)
                 expected = "compact=" + (value or "true")
                 assert expected in result.stdout.splitlines(), (gc, value, result.stdout, result.stderr)
-                print(gc, value, expected)
+                print(gc, value, expected, flush=True)
         result = subprocess.run([str(launcher), "run"],
                                 env=dict(env, CLEVER_JVM_COMPACT_OBJECT_HEADERS="invalid"),
                                 capture_output=True, text=True, timeout=30)
@@ -69,10 +69,21 @@ public class CleverApplication {
             background_env = dict(env, CLEVER_TEST_PROBE_OUTPUT=str(probe_output))
 
             def lifecycle(command, settings):
-                proc = subprocess.run([str(launcher), command], env=settings,
-                                      capture_output=True, text=True, timeout=40)
-                assert proc.returncode == 0, (command, proc.stdout, proc.stderr)
-                return proc
+                # A background JVM must release the caller's pipes. On Windows,
+                # run() can wait indefinitely while draining them after a timeout.
+                print(f"Checking {command} with captured output", flush=True)
+                proc = subprocess.Popen([str(launcher), command], env=settings,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    out, err = proc.communicate(timeout=40)
+                except subprocess.TimeoutExpired:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=10)
+                    else:
+                        raise AssertionError(f"{command} exited but the JVM retained the output pipes")
+                    raise
+                assert proc.returncode == 0, (command, out, err)
 
             def assert_probe(expected):
                 pid = (root / "run/clever.pid").read_text().split()[0]

@@ -152,15 +152,21 @@ function Start-Clever {
         exit $LASTEXITCODE
     }
     $marker = [guid]::NewGuid().ToString('N')
-    # Only the JAR or classpath contains spaces. Keep the fixed switches literal
-    # and give both output streams their own files so the caller can exit.
+    # Keep the switches literal. Only the JAR or classpath can contain spaces.
     $line = ($options -join ' ') + " -Dclever.launch=$marker " + $target[0] + ' "' + $target[1] + '"'
     if ($target[0] -eq '-cp') { $line += ' icu.funkye.clever.CleverApplication' }
-    $child = Start-Process -FilePath $java -ArgumentList $line -WorkingDirectory $root -WindowStyle Hidden `
-        -RedirectStandardOutput (Join-Path $logs 'clever-stdout.log') `
-        -RedirectStandardError (Join-Path $logs 'clever.log') -PassThru
+    # Shell execution creates an independent hidden console. Redirecting either
+    # stream here can leave the caller's pipe open for the lifetime of the JVM.
+    # Application logging already goes to CLEVER_LOG_HOME.
+    $launch = New-Object Diagnostics.ProcessStartInfo
+    $launch.FileName = $java
+    $launch.Arguments = $line
+    $launch.WorkingDirectory = $root
+    $launch.UseShellExecute = $true
+    $launch.WindowStyle = 'Hidden'
+    $child = [Diagnostics.Process]::Start($launch)
     try {
-        if ($child.WaitForExit(1000)) { throw 'Clever exited during startup. See logs\clever.log' }
+        if ($child.WaitForExit(1000)) { throw 'Clever exited during startup. Check CLEVER_LOG_HOME or use run for diagnostics.' }
         $launched = Get-LaunchProcess -number $child.Id -marker $marker
         if (!$launched -or $child.HasExited) { throw 'Cannot confirm JVM command and launch identifier' }
         $stamp = $launched.StartTime.ToUniversalTime().Ticks
