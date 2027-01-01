@@ -155,7 +155,7 @@ def verify_jvm_artifacts(directory: Path, *, sha: str, tree: str, version: str,
     jar_name = f"clever-core-{version}.jar"
     manifest_name = "jvm-candidate.txt"
     checksum_name = "jvm-checksums.sha256"
-    distro_name = f"clever-{version}-jvm-linux-amd64.tar.gz"
+    distro_name = f"clever-{version}-jvm.tar.gz"
     expected_files = {jar_name, manifest_name}
     if with_distribution:
         expected_files.add(distro_name)
@@ -245,7 +245,7 @@ def verify_jvm_artifacts(directory: Path, *, sha: str, tree: str, version: str,
         from distribution.package import DistributionError, verify as verify_distribution
         try:
             verify_distribution(directory / distro_name, directory / jar_name,
-                                runtime="jvm", platform="linux-amd64",
+                                runtime="jvm", platform="portable",
                                 version=version, sha=sha, tree=tree)
         except DistributionError as exc:
             raise EvidenceError(f"invalid JVM deployable distribution: {exc}") from exc

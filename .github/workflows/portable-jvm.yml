@@ -1,0 +1,53 @@
+name: Portable JVM launcher
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        required: true
+        type: string
+      sha256:
+        required: true
+        type: string
+      ref:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  launch:
+    name: JVM launcher on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - name: Check out launcher smoke from the tested revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          sparse-checkout: scripts/tests/check_portable_jvm.py
+          sparse-checkout-cone-mode: false
+      - name: Set up GraalVM 25.4
+        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+        with:
+          version: '25.4'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download the exact installer artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7 (Node 24)
+        with:
+          artifact-ids: ${{ inputs.artifact }}
+          path: installer
+      - name: Verify digest and exercise foreground and managed JVM startup
+        env:
+          ARCHIVE_SHA256: ${{ inputs.sha256 }}
+        shell: bash
+        run: |
+          java -version
+          python3 scripts/tests/check_portable_jvm.py installer "$ARCHIVE_SHA256"

@@ -29,6 +29,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.detect.outputs.docs_only }}
+      installer: ${{ steps.installer.outputs.test }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
         with:
@@ -45,6 +46,19 @@ jobs:
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.sha }}
         run: python3 scripts/ci_docs_only.py
+      - name: Select native host launcher tests for installer changes
+        id: installer
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test_installer=true
+          if [[ -n "$BASE" ]] && git diff --quiet "$BASE" "$HEAD" -- \
+            distribution/ pom.xml core/pom.xml dependencies/pom.xml \
+            .github/workflows/ scripts/tests/check_portable_jvm.py scripts/tests/check_compact_object_headers.py; then
+            test_installer=false
+          fi
+          echo "test=$test_installer" >> "$GITHUB_OUTPUT"
 
   spotless:
     name: Spotless Check
@@ -58,7 +72,36 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true' && inputs.suite != 'jvm'
     uses: ./.github/workflows/storage-matrix.yml
 
+  windows-probe:
+    name: Windows JVM options and process identity
+    needs: [changes, spotless]
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.installer == 'true' && inputs.suite != 'storage'
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - name: Check out the launcher and JVM probe
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            distribution/bin
+            scripts/tests/check_compact_object_headers.py
+          sparse-checkout-cone-mode: false
+      - name: Set up GraalVM 25.4
+        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+        with:
+          version: '25.4'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Exercise JVM options, process identity and external classpath
+        shell: bash
+        run: python3 scripts/tests/check_compact_object_headers.py
+
   jvm:
+    outputs:
+      launcher_artifact: ${{ steps.launcher_artifact.outputs.artifact-id }}
+      installer_sha: ${{ steps.installer.outputs.sha256 }}
+      test_installer: ${{ needs.changes.outputs.installer }}
     name: GraalVM 25 JVM and Native Static Checks
     needs: [changes, spotless]
     if: needs.changes.outputs.docs_only != 'true' && inputs.suite != 'storage'
@@ -273,3 +316,33 @@ jobs:
             --inventory "$RUNNER_TEMP/clever-original-legal/original-maven-legal-evidence.json" \
             --output "$RUNNER_TEMP/clever-original-legal/shade-origin-comparisons.json"
           echo 'Shade legal-source comparison captured (review evidence, NOT GA approval).' >> "$GITHUB_STEP_SUMMARY"
+      - name: Assemble a test installer from the existing shaded JAR
+        id: installer
+        if: needs.changes.outputs.installer == 'true'
+        run: |
+          set -euo pipefail
+          jars=(core/target/clever-core-*.jar)
+          [[ ${#jars[@]} -eq 1 ]]
+          version=${jars[0]#core/target/clever-core-}
+          python3 distribution/package.py build --runtime jvm --worktree \
+            --version "${version%.jar}" --payload "${jars[0]}" --out-dir launcher-test
+          echo "sha256=$(sha256sum launcher-test/*-jvm-worktree.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Transfer the test installer to native host runners
+        id: launcher_artifact
+        if: needs.changes.outputs.installer == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (Node 24)
+        with:
+          name: launcher-test-only-${{ github.run_id }}-${{ github.run_attempt }}
+          path: launcher-test/*-jvm-worktree.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  portable:
+    needs: jvm
+    if: needs.jvm.outputs.test_installer == 'true'
+    uses: ./.github/workflows/portable-jvm.yml
+    with:
+      artifact: ${{ needs.jvm.outputs.launcher_artifact }}
+      sha256: ${{ needs.jvm.outputs.installer_sha }}
+      ref: ${{ github.sha }}

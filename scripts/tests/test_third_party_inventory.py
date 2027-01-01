@@ -354,7 +354,11 @@ class ReleaseInventoryWorkflowTest(unittest.TestCase):
                         text.index("name: Validate original Maven legal evidence"))
         # PR CI may retain the test-only JaCoCo report, but must not publish
         # its original third-party legal inventory as a release artifact.
-        self.assertEqual(text.count("actions/upload-artifact@"), 1)
+        self.assertEqual(text.count("actions/upload-artifact@"), 2)
+        package = text.rsplit("actions/upload-artifact@", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("path: launcher-test/*-jvm-worktree.tar.gz", package)
+        self.assertIn("retention-days: 1", package)
+        self.assertNotIn("clever-original-legal", package)
         upload = text.split("actions/upload-artifact@", 1)[1].split("\n      - name:", 1)[0]
         self.assertIn("path: core/target/site/jacoco/", upload)
         self.assertNotIn("clever-original-legal", upload)

@@ -31,6 +31,10 @@ jobs:
 
   exact-candidate:
     needs: spotless
+    outputs:
+      launcher_artifact: ${{ steps.candidate_artifact.outputs.artifact-id }}
+      installer_sha: ${{ steps.installer.outputs.sha256 }}
+      candidate_sha: ${{ steps.candidate.outputs.sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     services:
@@ -203,6 +207,22 @@ jobs:
             clever-shade-overlaps.json >> clever-third-party-inventory.sha256)
 
 
+      - name: Prepare verified JVM deployment archive for runtime smoke
+        env:
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+        run: |
+          set -euo pipefail
+          tree=$(git rev-parse HEAD^{tree})
+          python3 distribution/package.py build --runtime jvm --platform portable \
+            --version "$EXPECTED_VERSION" --sha "$EXPECTED_SHA" --tree "$tree" \
+            --payload "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
+            --out-dir dist-artifacts
+          python3 distribution/package.py verify --runtime jvm --platform portable \
+            --version "$EXPECTED_VERSION" --sha "$EXPECTED_SHA" --tree "$tree" \
+            --payload "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
+            --archive "dist-artifacts/clever-$EXPECTED_VERSION-jvm.tar.gz"
+
       # Generate one-time release credentials; mask secrets before exposing them
       # to subsequent JVM and Native smoke steps through GITHUB_ENV.
       - name: Prepare ephemeral release smoke credentials
@@ -230,6 +250,7 @@ jobs:
         env:
           EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
           CLEVER_SMOKE_RUNTIME: jvm
+          CLEVER_SMOKE_DISTRIBUTION: 'true'
           CLEVER_SMOKE_DURATION_SECONDS: '90'
           CLEVER_PORT: '18080'
           CLEVER_SMOKE_BASE_URL: https://127.0.0.1:18080
@@ -256,7 +277,10 @@ jobs:
             -keyout "$CLEVER_TLS_KEY" -out "$CLEVER_TLS_CERT" \
             -subj '/CN=localhost' \
             -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' >/dev/null 2>&1
-          ./scripts/smoke-native.sh "$jar"
+          tar -C "$RUNNER_TEMP" -xzf "dist-artifacts/clever-$EXPECTED_VERSION-jvm.tar.gz"
+          jvm_launcher="$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm/bin/clever"
+          test -x "$jvm_launcher"
+          ./scripts/smoke-native.sh "$jvm_launcher"
 
       # Release-only, no duplicate Maven or Native builds. The same JVM JAR
       # must recover twice against the populated MySQL DB: after normal smoke
@@ -282,6 +306,7 @@ jobs:
           test -s "$jar"
           python3 scripts/smoke_jvm_restart.py \
             --jar "$jar" \
+            --launcher "$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm/bin/clever" \
             --log "${{ runner.temp }}/clever-release-jvm-crash-recovery.log"
 
       # Release-only: snapshot the populated MySQL from the completed smoke,
@@ -310,6 +335,7 @@ jobs:
           python3 scripts/smoke_mysql_backup_restore.py \
             --mysql-container "${{ job.services.mysql.id }}" \
             --jar "$jar" \
+            --launcher "$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm/bin/clever" \
             --log "${{ runner.temp }}/clever-mysql-backup-restore.log"
       - name: Build exact Native Image
         env:
@@ -327,22 +353,13 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = x86_64
           tree=$(git rev-parse HEAD^{tree})
-          for runtime in jvm aot; do
-            if [ "$runtime" = jvm ]; then
-              payload="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
-            else
-              payload=core/target/clever
-            fi
-            python3 distribution/package.py build --runtime "$runtime" \
-              --platform linux-amd64 --version "$EXPECTED_VERSION" \
-              --sha "$EXPECTED_SHA" --tree "$tree" \
-              --payload "$payload" --out-dir dist-artifacts
-            python3 distribution/package.py verify --runtime "$runtime" \
-              --platform linux-amd64 --version "$EXPECTED_VERSION" \
-              --sha "$EXPECTED_SHA" --tree "$tree" \
-              --payload "$payload" \
-              --archive "dist-artifacts/clever-$EXPECTED_VERSION-$runtime-linux-amd64.tar.gz"
-          done
+          python3 distribution/package.py build --runtime aot --platform linux-amd64 \
+            --version "$EXPECTED_VERSION" --sha "$EXPECTED_SHA" --tree "$tree" \
+            --payload core/target/clever --out-dir dist-artifacts
+          python3 distribution/package.py verify --runtime aot --platform linux-amd64 \
+            --version "$EXPECTED_VERSION" --sha "$EXPECTED_SHA" --tree "$tree" \
+            --payload core/target/clever \
+            --archive "dist-artifacts/clever-$EXPECTED_VERSION-aot-linux-amd64.tar.gz"
 
       - name: Smoke Native Image against fresh PostgreSQL
         env:
@@ -369,7 +386,7 @@ jobs:
             -keyout "$CLEVER_TLS_KEY" -out "$CLEVER_TLS_CERT" \
             -subj '/CN=localhost' \
             -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1'
-          tar -C "$RUNNER_TEMP" -xzf             "dist-artifacts/clever-$EXPECTED_VERSION-aot-linux-amd64.tar.gz"
+          tar -C "$RUNNER_TEMP" -xzf "dist-artifacts/clever-$EXPECTED_VERSION-aot-linux-amd64.tar.gz"
           launcher="$RUNNER_TEMP/clever-$EXPECTED_VERSION-aot-linux-amd64/bin/clever"
           test -x "$launcher"
           ./scripts/smoke-native.sh "$launcher"
@@ -425,7 +442,7 @@ jobs:
           (
             cd dist-artifacts
             sha256sum \
-              "clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz" \
+              "clever-$EXPECTED_VERSION-jvm.tar.gz" \
               "clever-$EXPECTED_VERSION-aot-linux-amd64.tar.gz"
           ) >> release-artifacts/release-checksums.sha256
 
@@ -455,15 +472,17 @@ jobs:
           tree=$(git rev-parse HEAD^{tree})
           for runtime in jvm aot; do
             if [ "$runtime" = jvm ]; then
+              target=jvm
               payload="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
             else
+              target=aot-linux-amd64
               payload=core/target/clever
             fi
             python3 distribution/package.py verify --runtime "$runtime" \
-              --platform linux-amd64 --version "$EXPECTED_VERSION" \
+              --version "$EXPECTED_VERSION" \
               --sha "$EXPECTED_SHA" --tree "$tree" \
               --payload "$payload" \
-              --archive "dist-artifacts/clever-$EXPECTED_VERSION-$runtime-linux-amd64.tar.gz"
+              --archive "dist-artifacts/clever-$EXPECTED_VERSION-$target.tar.gz"
           done
           mkdir -p candidate-upload
           cp release-artifacts/* dist-artifacts/* candidate-upload/
@@ -490,9 +509,13 @@ jobs:
           python3 scripts/verify_release_legal.py --root . --release-grade \
             "${legal_args[@]}" \
             --expected-archive-count 2 \
-            --archive "dist-artifacts/clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz" \
+            --archive "dist-artifacts/clever-$EXPECTED_VERSION-jvm.tar.gz" \
             --archive "dist-artifacts/clever-$EXPECTED_VERSION-aot-linux-amd64.tar.gz"
           echo "LICENSE/NOTICE: source/archive byte integrity PASS; independent third-party notices remain a separate distribution check." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Bind native host startup tests to the verified JVM archive
+        id: installer
+        run: echo "sha256=$(sha256sum candidate-upload/*-jvm.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Upload verified JVM and AOT candidate artifact
         id: candidate_artifact
@@ -534,15 +557,17 @@ jobs:
             > "$RUNNER_TEMP/native-downloaded-executable"
           for runtime in jvm aot; do
             if [ "$runtime" = jvm ]; then
+              target=jvm
               payload="$RUNNER_TEMP/native-raw/clever-core-$EXPECTED_VERSION.jar"
             else
+              target=aot-linux-amd64
               payload="$RUNNER_TEMP/native-downloaded-executable"
             fi
             python3 distribution/package.py verify --runtime "$runtime" \
-              --platform linux-amd64 --version "$EXPECTED_VERSION" \
+              --version "$EXPECTED_VERSION" \
               --sha "$EXPECTED_SHA" --tree "$(git rev-parse HEAD^{tree})" \
               --payload "$payload" \
-              --archive "$RUNNER_TEMP/native-downloaded/clever-$EXPECTED_VERSION-$runtime-linux-amd64.tar.gz"
+              --archive "$RUNNER_TEMP/native-downloaded/clever-$EXPECTED_VERSION-$target.tar.gz"
           done
           {
             echo "Exact JVM and AOT RC candidate artifact: $ARTIFACT_URL"
@@ -616,3 +641,11 @@ jobs:
             echo "Maven Shade collision evidence SHA-256: $(sha256sum "$audit_dir/clever-shade-overlaps.json" | cut -d ' ' -f 1)"
             echo "Audit evidence requires independent legal review."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  portable:
+    needs: exact-candidate
+    uses: ./.github/workflows/portable-jvm.yml
+    with:
+      artifact: ${{ needs.exact-candidate.outputs.launcher_artifact }}
+      sha256: ${{ needs.exact-candidate.outputs.installer_sha }}
+      ref: ${{ needs.exact-candidate.outputs.candidate_sha }}

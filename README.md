@@ -39,7 +39,7 @@ Route, secure and observe your AI infrastructure from one place.
 
 </details>
 
-**Clever 0.4.0 JVM · Release preview** · Linux x86-64 · GraalVM JDK 25 · [Release notes](docs/releases/0.4.0.md)
+**Clever 0.4.0 JVM · Release preview** · Linux / macOS / Windows · GraalVM JDK 25 · [Release notes](docs/releases/0.4.0.md)
 
 [LLM accounting](docs/llm-replica-contract.md#choose-a-billing-topology) defaults to `memory`, which requires one active gateway for inference. For multiple active gateways, set `CLEVER_LLM_ACCOUNTING_MODE=database` on every instance and use the same writable primary to share TPM, daily token limits and budget reservations. RPM, conditional rate limits and concurrency remain per instance.
 
@@ -73,13 +73,15 @@ Route, secure and observe your AI infrastructure from one place.
 >
 > Import a sample OpenAPI document and verify read-only access. Docker builds a local image from a pinned, published JVM package by default. To preview 0.4.0, use `--candidate` with the local archive and its reviewed SHA-256 digest.
 
-Use Linux x86-64 with GraalVM JDK 25. The local example uses OpenSSL to generate credentials.
+Use GraalVM JDK 25. The shell examples below run on Linux and macOS and use OpenSSL to generate credentials.
+
+For the next candidate after RC1, use the same JVM archive on Linux, macOS and Windows. On macOS use `shasum -a 256 -c jvm-checksums.sha256`. On Windows, follow the [PowerShell installation steps](distribution/README.md#windows) and use `.\bin\clever.cmd run`. Both launchers also accept `start`, `status`, `restart` and `stop`.
 
 ### 1. Download, verify, and extract the JVM installer
 
 Once 0.4.0 is published on [GitHub Releases](https://github.com/funky-eyes/clever/releases), download these four files from the same release into one directory. For a preview, use all four files from one verified 0.4.0 candidate.
 
-- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-0.4.0-jvm.tar.gz`
 - `clever-core-0.4.0.jar`
 - `jvm-candidate.txt`
 - `jvm-checksums.sha256`
@@ -93,8 +95,8 @@ sha256sum -c jvm-checksums.sha256
 Check that all three digests pass and that `jvm-candidate.txt` identifies the expected version, commit and tree before extracting.
 
 ```sh
-tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
-cd clever-0.4.0-jvm-linux-amd64
+tar -xzf clever-0.4.0-jvm.tar.gz
+cd clever-0.4.0-jvm
 ```
 
 <a id="configure-and-run-locally"></a>
@@ -130,7 +132,7 @@ EOF
 
 ### 3. Start Clever and check health
 
-After saving `conf/clever.properties`, run this command from the extracted installer directory (`clever-0.4.0-jvm-linux-amd64/`).
+After saving `conf/clever.properties`, run this command from the extracted installer directory (`clever-0.4.0-jvm/`).
 
 ```sh
 ./bin/clever run

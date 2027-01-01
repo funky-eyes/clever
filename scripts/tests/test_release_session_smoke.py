@@ -157,8 +157,8 @@ class ReleaseSessionSmokeTest(unittest.TestCase):
         jvm_step = release.split(jvm_marker, 1)[1].split(
             "\n      - name: Build exact Native Image", 1)[0]
         self.assertIn("CLEVER_SMOKE_SESSION_LOGIN: 'true'", jvm_step)
-        self.assertIn('./scripts/smoke-native.sh "$jar"', jvm_step)
-        self.assertLess(release.index('./scripts/smoke-native.sh "$jar"'),
+        self.assertIn('./scripts/smoke-native.sh "$jvm_launcher"', jvm_step)
+        self.assertLess(release.index('./scripts/smoke-native.sh "$jvm_launcher"'),
                         release.index("      - name: Build exact Native Image"))
         native_shell = (ROOT / "scripts/smoke-native.sh").read_text()
         self.assertIn('if [ "${CLEVER_SMOKE_SESSION_LOGIN:-false}" = "true" ]; then', native_shell)

@@ -410,7 +410,7 @@ class FrontendAntDesignContractTest(unittest.TestCase):
         self.assertIn(package_step, workflow)
         self.assertIn("python3 distribution/package.py build --runtime jvm", workflow)
         self.assertIn("--with-distribution --artifacts release-artifacts", workflow)
-        self.assertIn('clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz', workflow)
+        self.assertIn('clever-$EXPECTED_VERSION-jvm.tar.gz', workflow)
         self.assertLess(workflow.index("      - name: Independently verify JVM-only candidate"),
                         workflow.index(package_step))
         self.assertLess(workflow.index(package_step),

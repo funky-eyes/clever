@@ -39,7 +39,7 @@ AI インフラのルーティング、保護、監視を一か所で。
 
 </details>
 
-**Clever 0.4.0 JVM · リリースプレビュー** · Linux x86-64 · GraalVM JDK 25 · [リリースノート](docs/releases/0.4.0.md)
+**Clever 0.4.0 JVM · リリースプレビュー** · Linux / macOS / Windows · GraalVM JDK 25 · [リリースノート](docs/releases/0.4.0.md)
 
 [LLM の利用量管理](docs/llm-replica-contract.md#choose-a-billing-topology)の既定値は `memory` です。推論リクエストを受け付けるゲートウェイは 1 台に限定してください。複数台で受け付ける場合は、全インスタンスで `CLEVER_LLM_ACCOUNTING_MODE=database` を設定し、同じ書き込み可能なプライマリ DB に接続します。毎分（TPM）と 1 日あたりのトークン枠、予算の予約額を共有できます。毎分のリクエスト数（RPM）、条件付きレート制限、同時実行数の上限は引き続きインスタンスごとに適用されます。
 
@@ -76,13 +76,15 @@ AI インフラのルーティング、保護、監視を一か所で。
 >
 > OpenAPI のサンプルを取り込み、読み取り専用アクセスを確認します。既定では、スクリプトで指定した公開済みの JVM パッケージからローカルで Docker イメージをビルドします。0.4.0 を試すには、`--candidate` に手元のリリース候補アーカイブと確認済みの SHA-256 値を指定してください。
 
-Linux x86-64 と GraalVM JDK 25 を用意します。ローカルの例では OpenSSL で初期認証情報を生成します。
+GraalVM JDK 25 を用意します。以下のコマンドは Linux と macOS 向けで、初期認証情報の生成に OpenSSL を使います。
+
+RC1 の次の候補版から、Linux、macOS、Windows で同じ JVM アーカイブを使います。macOS では `shasum -a 256 -c jvm-checksums.sha256` で検証します。Windows は [PowerShell での導入手順](distribution/README.md#windows) に従い、`.\bin\clever.cmd run` で起動します。両方のランチャーで `start`、`status`、`restart`、`stop` を使えます。
 
 ### 1. JVM パッケージのダウンロード・検証・展開
 
 0.4.0 の公開後、[GitHub Releases](https://github.com/funky-eyes/clever/releases) の 0.4.0 から次の 4 ファイルを同じディレクトリに保存します。公開前の検証には、同一の検証済み 0.4.0 候補のファイルを使用します。
 
-- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-0.4.0-jvm.tar.gz`
 - `clever-core-0.4.0.jar`
 - `jvm-candidate.txt`
 - `jvm-checksums.sha256`
@@ -96,8 +98,8 @@ sha256sum -c jvm-checksums.sha256
 3 件のチェックサムが一致し、`jvm-candidate.txt` のバージョン、コミット、ソースツリーが正しいことを確認してから展開します。
 
 ```sh
-tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
-cd clever-0.4.0-jvm-linux-amd64
+tar -xzf clever-0.4.0-jvm.tar.gz
+cd clever-0.4.0-jvm
 ```
 
 <a id="2-ローカルインスタンスの起動"></a>
@@ -133,7 +135,7 @@ EOF
 
 ### 3. Clever の起動とヘルスチェック
 
-`conf/clever.properties` を保存したら、展開したインストーラーのディレクトリ（`clever-0.4.0-jvm-linux-amd64/`）で次のコマンドを実行します。
+`conf/clever.properties` を保存したら、展開したインストーラーのディレクトリ（`clever-0.4.0-jvm/`）で次のコマンドを実行します。
 
 ```sh
 ./bin/clever run

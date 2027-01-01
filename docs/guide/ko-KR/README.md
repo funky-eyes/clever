@@ -24,10 +24,12 @@ Clever는 모델과 MCP 서비스, 에이전트를 연결하는 자체 호스팅
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.4.0-jvm-linux-amd64.tar.gz` | 호환되는 Java 25 런타임이 필요합니다(빌드 검증에는 GraalVM JDK 25 사용). JDK는 패키지에 포함되지 않습니다. |
+| JVM | `clever-0.4.0-jvm.tar.gz` | 호환되는 Java 25 런타임이 필요합니다(빌드 검증에는 GraalVM JDK 25 사용). JDK는 패키지에 포함되지 않습니다. |
 | AOT | `clever-<version>-aot-linux-amd64.tar.gz` | Java 없이 실행되는 Linux amd64 네이티브 바이너리입니다. 호환되는 시스템 라이브러리와 별도의 Native Image 릴리스 검증이 필요합니다. |
 
-`main` 소스에서 빌드한 JVM 설치 패키지의 파일명은 `clever-<version>-jvm-linux-amd64-worktree.tar.gz`입니다. `main` 패키징 도구로 고정 버전의 Linux amd64 JVM 후보를 만들면 파일명은 `clever-<version>-jvm-linux-amd64.tar.gz`입니다. [소스 패키징](../../../distribution/README.md#build-an-installation-archive-with-maven)
+`main` 소스에서 빌드한 JVM 설치 패키지의 파일명은 `clever-<version>-jvm-worktree.tar.gz`입니다. `main` 패키징 도구로 고정 버전의 JVM 후보를 만들면 파일명은 `clever-<version>-jvm.tar.gz`입니다. [소스 패키징](../../../distribution/README.md#build-an-installation-archive-with-maven)
+
+RC1 다음 후보 버전부터 Linux, macOS, Windows에서 같은 JVM 패키지를 사용합니다. macOS에서는 `shasum -a 256 -c jvm-checksums.sha256`으로 검증하세요. Windows에서는 [PowerShell 설치 절차](../../../distribution/README.md#windows)에 따라 `.\bin\clever.cmd run`으로 시작하세요. 두 실행기 모두 `start`, `status`, `restart`, `stop`을 지원합니다.
 
 JVM 패키지에는 PostgreSQL과 개발용 H2가 포함되며, MySQL을 사용하려면 별도로 구한 Connector/J를 `libs/`에 넣어야 합니다. Native는 PostgreSQL만 지원합니다. Connector/J를 네이티브 실행 파일에 재배포할 권한이 확인되지 않았고 H2도 PostgreSQL 전용 배포 범위에 포함되지 않기 때문입니다. 이는 배포 범위의 선택이며 GraalVM의 제약이 아닙니다. 두 설치 패키지는 PostgreSQL 및 보안 기본값과 설정 파일·환경 변수 우선순위가 같으며, Native 실행 파일을 직접 실행할 때는 PostgreSQL을 명시적으로 설정해야 합니다.
 
@@ -39,7 +41,7 @@ JVM 패키지에는 PostgreSQL과 개발용 H2가 포함되며, MySQL을 사용�
 
 0.4.0이 출시되면 [GitHub Releases](https://github.com/funky-eyes/clever/releases)의 0.4.0 항목에서 아래 파일 네 개를 같은 디렉터리에 다운로드합니다. 출시 전에는 검증된 동일한 0.4.0 후보 빌드의 파일을 사용합니다.
 
-- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-0.4.0-jvm.tar.gz`
 - `clever-core-0.4.0.jar`
 - `jvm-candidate.txt`
 - `jvm-checksums.sha256`
@@ -51,8 +53,8 @@ sha256sum -c jvm-checksums.sha256
 세 체크섬이 모두 일치하고 `jvm-candidate.txt`의 버전, 커밋, 소스 트리가 올바른지 확인한 후 압축을 풉니다.
 
 ```sh
-tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
-cd clever-0.4.0-jvm-linux-amd64
+tar -xzf clever-0.4.0-jvm.tar.gz
+cd clever-0.4.0-jvm
 ```
 
 ## 안전한 설정
@@ -81,7 +83,7 @@ clever.bootstrap.admin.password=<generated-admin-password>
 
 ## Clever 시작 및 준비 상태 확인
 
-`conf/clever.properties`를 저장한 후 압축을 푼 설치 디렉터리에서 다음 명령을 실행해 Clever를 포그라운드에서 시작합니다. macOS에서 백그라운드 실행이 필요하면 프로세스 관리 도구를 사용합니다.
+`conf/clever.properties`를 저장한 후 Linux 또는 macOS의 압축 해제 디렉터리에서 다음 명령으로 Clever를 포그라운드에서 시작합니다.
 
 ```sh
 ./bin/clever run

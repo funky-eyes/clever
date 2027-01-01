@@ -24,10 +24,12 @@ Clever 是可自托管的 AI 网关，统一接入模型、MCP 服务与智能�
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.4.0-jvm-linux-amd64.tar.gz` | 需要兼容的 Java 25 运行时（构建验证采用 GraalVM JDK 25）；安装包不捆绑 JDK。 |
+| JVM | `clever-0.4.0-jvm.tar.gz` | 需要兼容的 Java 25 运行时（构建验证采用 GraalVM JDK 25）；安装包不捆绑 JDK。 |
 | AOT | `clever-<version>-aot-linux-amd64.tar.gz` | 以 Linux amd64 原生可执行文件运行，无需 Java，但仍要求兼容的系统库并完成独立 Native Image 发行验收。 |
 
-从 `main` 源码构建的 JVM 安装包名为 `clever-<version>-jvm-linux-amd64-worktree.tar.gz`。使用 `main` 的打包工具构建已冻结的 Linux amd64 JVM 候选时，包名为 `clever-<version>-jvm-linux-amd64.tar.gz`。[源码打包](../../../distribution/README.md#build-an-installation-archive-with-maven)
+从 `main` 源码构建的 JVM 安装包名为 `clever-<version>-jvm-worktree.tar.gz`。使用 `main` 的打包工具构建已冻结的 JVM 候选时，包名为 `clever-<version>-jvm.tar.gz`。[源码打包](../../../distribution/README.md#build-an-installation-archive-with-maven)
+
+从 RC1 的下一版候选开始，Linux、macOS 和 Windows 共用一个 JVM 包。macOS 用 `shasum -a 256 -c jvm-checksums.sha256` 校验。Windows 请按 [PowerShell 安装步骤](../../../distribution/README.md#windows) 操作，用 `.\bin\clever.cmd run` 启动。两个入口都支持 `start`、`status`、`restart` 和 `stop`。
 
 JVM 包内置 PostgreSQL 和供开发使用的 H2；使用 MySQL 时，需自行取得 Connector/J 并放入 `libs/`。Native 仅支持 PostgreSQL：未将 Connector/J 随原生程序分发，是因为其独立的再分发授权尚未确认；H2 则不在此 PostgreSQL-only 发行范围内。这是发行选择，并非 GraalVM 不支持。两种安装包的 PostgreSQL、安全默认值以及配置文件和环境变量优先级一致；直接运行 Native 可执行文件时需显式配置 PostgreSQL。
 
@@ -39,7 +41,7 @@ JVM 包内置 PostgreSQL 和供开发使用的 H2；使用 MySQL 时，需自行
 
 0.4.0 正式发布后，从 [GitHub Releases](https://github.com/funky-eyes/clever/releases) 的 0.4.0 条目下载以下四个文件，放入同一目录。发布前体验请使用同一次已验证的 0.4.0 候选构建产物。
 
-- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-0.4.0-jvm.tar.gz`
 - `clever-core-0.4.0.jar`
 - `jvm-candidate.txt`
 - `jvm-checksums.sha256`
@@ -51,8 +53,8 @@ sha256sum -c jvm-checksums.sha256
 三项校验全部通过后，核对 `jvm-candidate.txt` 中的版本、提交和源码树，再解压安装包。
 
 ```sh
-tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
-cd clever-0.4.0-jvm-linux-amd64
+tar -xzf clever-0.4.0-jvm.tar.gz
+cd clever-0.4.0-jvm
 ```
 
 ## 安全配置
@@ -81,7 +83,7 @@ clever.bootstrap.admin.password=<generated-admin-password>
 
 ## 启动并检查就绪状态
 
-保存 `conf/clever.properties` 后，在解压得到的安装目录执行以下命令，在前台启动 Clever。在 macOS 上如需后台运行，请使用进程管理工具。
+保存 `conf/clever.properties` 后，在 Linux 或 macOS 的解压目录执行以下命令，前台启动 Clever。
 
 ```sh
 ./bin/clever run

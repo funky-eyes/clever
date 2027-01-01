@@ -20,7 +20,7 @@ Docker 28 이전 버전에서는 루프백 주소에 공개한 포트에 같은 
 Linux x86-64에서 검토를 마친 **0.4.0 JVM 출시 후보**를 사용하려면 승인된 검증 기록에서 압축 파일의 SHA-256 값을 확인하고 `REVIEWED_SHA256`에 설정하세요. 아래 명령은 로컬 파일과 매니페스트를 확인한 후 `clever-local-demo:0.4.0` 이미지를 빌드합니다. 두 실행 방법 중 하나만 선택하세요.
 
 ```sh
-./examples/docker-quickstart/run.sh --candidate ./clever-0.4.0-jvm-linux-amd64.tar.gz "$REVIEWED_SHA256"
+./examples/docker-quickstart/run.sh --candidate ./clever-0.4.0-jvm.tar.gz "$REVIEWED_SHA256"
 ```
 
 스크립트에 고정된 공개 빌드를 실행하려면 아래 명령을 사용하세요.

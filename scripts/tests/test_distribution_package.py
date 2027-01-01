@@ -25,8 +25,18 @@ JVM_DEFAULT_OPTIONS = ["-XX:+UseG1GC", "-XX:+UseCompactObjectHeaders", "-XX:Init
                        "-XX:MinRAMPercentage=70", "-Xss512k"]
 
 
-def fake_jar(path: Path) -> None:
+PORTABLE_LIBRARIES = LINUX_AMD64_TRANSPORTS | {
+    *(name.replace("x86_64", "aarch_64") for name in LINUX_AMD64_TRANSPORTS),
+    "META-INF/native/libnetty_quiche42_osx_x86_64.jnilib",
+    "META-INF/native/libnetty_quiche42_osx_aarch_64.jnilib",
+    "META-INF/native/netty_quiche42_windows_x86_64.dll",
+}
+
+
+def fake_jar(path: Path, libraries=PORTABLE_LIBRARIES) -> None:
     with zipfile.ZipFile(path, "w") as jar:
+        for name in sorted(libraries):
+            jar.writestr(name, b"fixture library")
         jar.writestr("META-INF/MANIFEST.MF",
                      "Manifest-Version: 1.0\n"
                      "Main-Class: icu.funkye.clever.CleverApplication\n\n")
@@ -72,11 +82,13 @@ class DualDistributionTest(unittest.TestCase):
     def package(self, runtime: str, target: str = "packages"):
         payload = self.jvm_file if runtime == "jvm" else self.aot_file
         return build(self.root / target, payload, runtime=runtime,
-                     platform="linux-amd64", version=VERSION, sha=SHA, tree=TREE)
+                     platform="portable" if runtime == "jvm" else "linux-amd64",
+                     version=VERSION, sha=SHA, tree=TREE)
 
     def verify_archive(self, runtime: str, archive: Path) -> None:
         payload = self.jvm_file if runtime == "jvm" else self.aot_file
-        verify(archive, payload, runtime=runtime, platform="linux-amd64",
+        verify(archive, payload, runtime=runtime,
+               platform="portable" if runtime == "jvm" else "linux-amd64",
                version=VERSION, sha=SHA, tree=TREE)
 
     def test_operator_guides_link_to_current_compatibility_scope(self):
@@ -93,7 +105,7 @@ class DualDistributionTest(unittest.TestCase):
         for page in pages:
             with self.subTest(page=page.relative_to(ROOT)):
                 text = page.read_text(encoding="utf-8")
-                for name in ("clever-0.4.0-jvm-linux-amd64.tar.gz", "clever-core-0.4.0.jar",
+                for name in ("clever-0.4.0-jvm.tar.gz", "clever-core-0.4.0.jar",
                              "jvm-candidate.txt", "jvm-checksums.sha256"):
                     self.assertIn(name, text, str(page))
                 self.assertNotIn("jvm-build-provenance.json", text, str(page))
@@ -147,11 +159,23 @@ class DualDistributionTest(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(one.read_bytes()).digest(),
                                  hashlib.sha256(two.read_bytes()).digest())
                 self.verify_archive(runtime, one)
-                self.assertEqual(archive_name(VERSION, runtime, "linux-amd64"), one.name)
+                platform = "portable" if runtime == "jvm" else "linux-amd64"
+                self.assertEqual(archive_name(VERSION, runtime, platform), one.name)
+                target = "jvm" if runtime == "jvm" else "aot-linux-amd64"
+                self.assertEqual(f"clever-{VERSION}-{target}.tar.gz", one.name)
                 with tarfile.open(one, "r:gz") as tar:
                     names = {m.name.removeprefix(one.name.removesuffix(".tar.gz") + "/")
                              for m in tar.getmembers()}
                     self.assertIn("bin/clever", names)
+                    prefix = one.name.removesuffix(".tar.gz") + "/"
+                    self.assertEqual(0o755, tar.getmember(prefix + "bin/clever").mode)
+                    self.assertIn(f"platform={platform}\n".encode(),
+                                  tar.extractfile(prefix + "meta/manifest.properties").read())
+                    for script in ("bin/clever.cmd", "bin/clever.ps1"):
+                        self.assertEqual(runtime == "jvm", script in names)
+                        if runtime == "jvm":
+                            self.assertEqual((ROOT / "distribution" / script).read_bytes(),
+                                             tar.extractfile(prefix + script).read())
                     self.assertIn("conf/clever.env.example", names)
                     self.assertIn("conf/clever.properties.example", names)
                     self.assertNotIn("conf/clever.properties", names)
@@ -225,7 +249,7 @@ class DualDistributionTest(unittest.TestCase):
     def test_candidate_mismatch_and_corruption_are_rejected(self):
         archive = self.package("jvm")
         with self.assertRaises(DistributionError):
-            verify(archive, self.jvm_file, runtime="jvm", platform="linux-amd64",
+            verify(archive, self.jvm_file, runtime="jvm", platform="portable",
                    version=VERSION, sha="c" * 40, tree=TREE)
         with self.assertRaises(DistributionError):
             verify(archive, self.jvm_file, runtime="aot", platform="linux-amd64",
@@ -234,6 +258,51 @@ class DualDistributionTest(unittest.TestCase):
         archive.write_bytes(content[:15])
         with self.assertRaises(DistributionError):
             self.verify_archive("jvm", archive)
+
+    def test_portable_cli_and_verifier_reject_legacy_name_and_partial_jars(self):
+        cmd = [sys.executable, str(ROOT / "distribution/package.py"), "build", "--runtime", "jvm",
+               "--version", VERSION, "--sha", SHA, "--tree", TREE, "--payload", str(self.jvm_file),
+               "--out-dir", str(self.root)]
+        subprocess.run(cmd, check=True, capture_output=True)
+        archive = self.root / f"clever-{VERSION}-jvm.tar.gz"
+        self.assertTrue(archive.is_file())
+        self.verify_archive("jvm", archive)
+        legacy = archive.rename(self.root / f"clever-{VERSION}-jvm-linux-amd64.tar.gz")
+        with self.assertRaisesRegex(DistributionError, "filename"):
+            self.verify_archive("jvm", legacy)
+        for missing in PORTABLE_LIBRARIES:
+            fake_jar(self.jvm_file, PORTABLE_LIBRARIES - {missing})
+            with self.subTest(missing=missing), self.assertRaisesRegex(DistributionError, re.escape(missing)):
+                self.package("jvm")
+        for runtime, platform in (("jvm", "linux-amd64"), ("aot", "portable"), ("aot", "bad")):
+            with self.subTest(platform=platform), self.assertRaisesRegex(DistributionError, "supported"):
+                build(self.root, self.jvm_file, runtime=runtime, platform=platform,
+                      version=VERSION, sha=SHA, tree=TREE)
+
+    def test_aot_target_must_match_executable(self):
+        linux = bytearray(self.aot_file.read_bytes())
+        struct.pack_into("<H", linux, 18, 183)  # EM_AARCH64
+        mac = bytearray(256)
+        struct.pack_into("<8I", mac, 0, 0xfeedfacf, 0x0100000c, 0, 2, 3, 120, 0, 0)
+        struct.pack_into("<II16sQQQQIIII", mac, 32, 0x19, 72, b"__TEXT", 0x1000, 256, 0, 256, 5, 5, 0, 0)
+        struct.pack_into("<IIQQ", mac, 104, 0x80000028, 24, 160, 0)  # LC_MAIN
+        struct.pack_into("<6I", mac, 128, 0x32, 24, 1, 0, 0, 0)  # LC_BUILD_VERSION macOS
+        for platform, payload in (("linux-arm64", linux), ("darwin-arm64", mac)):
+            with self.subTest(platform=platform):
+                self.aot_file.write_bytes(payload)
+                args = dict(runtime="aot", platform=platform, version=VERSION, sha=SHA, tree=TREE)
+                archive = build(self.root, self.aot_file, **args)
+                self.assertEqual(f"clever-{VERSION}-aot-{platform}.tar.gz", archive.name)
+                verify(archive, self.aot_file, **args)
+                with self.assertRaisesRegex(DistributionError, "payload"):
+                    self.package("aot")
+        for offset, value in ((0, 0), (4, 0x01000007), (12, 6), (20, 300), (36, 0),
+                              (80, 1024), (92, 1), (112, 300), (136, 2)):
+            invalid = mac.copy()
+            struct.pack_into("<I", invalid, offset, value)
+            self.aot_file.write_bytes(invalid)
+            with self.subTest(offset=offset), self.assertRaisesRegex(DistributionError, "payload"):
+                build(self.root / "bad", self.aot_file, **args)
 
     def test_invalid_payload_and_platform_are_rejected(self):
         self.aot_file.write_bytes(b"not an ELF")
@@ -244,14 +313,14 @@ class DualDistributionTest(unittest.TestCase):
                   platform="linux-arm64", version=VERSION, sha=SHA, tree=TREE)
         with self.assertRaisesRegex(DistributionError, "frozen"):
             build(self.root / "snapshot", self.jvm_file, runtime="jvm",
-                  platform="linux-amd64", version=VERSION + "-SNAPSHOT",
+                  platform="portable", version=VERSION + "-SNAPSHOT",
                   sha=SHA, tree=TREE)
 
     def test_snapshot_jvm_distribution_preserves_version_and_requires_explicit_verification(self):
         version = VERSION + "-SNAPSHOT"
-        identity = dict(runtime="jvm", platform="linux-amd64", version=version, sha=SHA, tree=TREE)
+        identity = dict(runtime="jvm", platform="portable", version=version, sha=SHA, tree=TREE)
         archive = build(self.root / "snapshot", self.jvm_file, **identity, snapshot=True)
-        self.assertEqual(f"clever-{version}-jvm-linux-amd64.tar.gz", archive.name)
+        self.assertEqual(f"clever-{version}-jvm.tar.gz", archive.name)
         verify(archive, self.jvm_file, **identity, snapshot=True)
         with tarfile.open(archive, "r:gz") as tar:
             with tar.extractfile(archive.name.removesuffix(".tar.gz") + "/meta/manifest.properties") as manifest:
@@ -270,7 +339,8 @@ class DualDistributionTest(unittest.TestCase):
         for runtime, version, release_grade, message in cases:
             with self.subTest(runtime=runtime, version=version, release_grade=release_grade):
                 with self.assertRaisesRegex(DistributionError, message):
-                    build(self.root / "snapshot", self.jvm_file, runtime=runtime, platform="linux-amd64",
+                    build(self.root / "snapshot", self.jvm_file, runtime=runtime,
+                          platform="portable" if runtime == "jvm" else "linux-amd64",
                           version=version, sha=SHA, tree=TREE, snapshot=True, release_grade=release_grade)
 
     def test_rejects_case_variant_executable_jar_manifest(self):
@@ -284,17 +354,16 @@ class DualDistributionTest(unittest.TestCase):
             self.package("jvm", "ambiguous-jvm")
 
     def test_worktree_jvm_distribution_requires_linux_transports_and_marks_provenance(self):
-        identity = dict(runtime="jvm", platform="linux-amd64", version=VERSION + "-SNAPSHOT",
+        identity = dict(runtime="jvm", platform="portable", version=VERSION + "-SNAPSHOT",
                         sha=SHA, tree=TREE)
         output = self.root / "worktree"
-        with self.assertRaisesRegex(DistributionError, "required Linux-amd64 transports"):
+        fake_jar(self.jvm_file, ())
+        with self.assertRaisesRegex(DistributionError, "required portable JVM transports"):
             build(output, self.jvm_file, worktree=True, **identity)
 
-        with zipfile.ZipFile(self.jvm_file, "a") as jar:
-            for transport in sorted(LINUX_AMD64_TRANSPORTS):
-                jar.writestr(transport, b"fixture library")
+        fake_jar(self.jvm_file)
         archive = build(output, self.jvm_file, worktree=True, **identity)
-        self.assertEqual(f"clever-{VERSION}-SNAPSHOT-jvm-linux-amd64-worktree.tar.gz", archive.name)
+        self.assertEqual(f"clever-{VERSION}-SNAPSHOT-jvm-worktree.tar.gz", archive.name)
         verify(archive, self.jvm_file, worktree=True, **identity)
         with tarfile.open(archive, "r:gz") as tar:
             manifest_path = archive.name.removesuffix(".tar.gz") + "/meta/manifest.properties"
@@ -332,13 +401,13 @@ class DualDistributionTest(unittest.TestCase):
         symlink.symlink_to(self.jvm_file)
         with self.assertRaisesRegex(DistributionError, "non-symlink"):
             build(self.root / "sym", symlink, runtime="jvm",
-                  platform="linux-amd64", version=VERSION, sha=SHA, tree=TREE)
+                  platform="portable", version=VERSION, sha=SHA, tree=TREE)
 
     def test_public_release_requires_explicit_legal_file(self):
         if not (ROOT / "LICENSE").exists():
             with self.assertRaisesRegex(DistributionError, "LICENSE"):
                 build(self.root / "legal", self.jvm_file, runtime="jvm",
-                      platform="linux-amd64", version=VERSION,
+                      platform="portable", version=VERSION,
                       sha=SHA, tree=TREE, release_grade=True)
 
     def test_launcher_foreground_jvm_and_aot_use_same_install_root(self):
@@ -991,7 +1060,64 @@ class DualDistributionTest(unittest.TestCase):
                 self.assertEqual(rejected.returncode, 2, rejected.stderr)
                 self.assertIn("conf must be a real non-symlink directory", rejected.stderr)
 
-    @unittest.skipIf(Path("/proc/self/stat").is_file(), "non-/proc fallback only")
+    @unittest.skipUnless(sys.platform == "linux", "exercise the Darwin ps contract on Linux CI")
+    def test_macos_process_identity_checks_start_time_installation_and_marker(self):
+        base = self.root / "second install with spaces"
+        for directory in ("bin", "conf", "meta", "lib", "run", "libs"):
+            (base / directory).mkdir(parents=True)
+        (base / "meta/runtime").write_text("jvm\n")
+        (base / "lib/clever-core.jar").write_bytes(self.jvm_file.read_bytes())
+        (base / "libs/driver jar.jar").write_bytes(b"driver")
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        # Only mock platform selection. Use real ps and a live child.
+        for name, body in {
+            "uname": "echo Darwin",
+            "fake-java": ('if [ "$1" = -version ]; then echo \'openjdk version "25"\'; exit 0; fi\n'
+                          'exec python3 -c "import time; time.sleep(60)" "$@"'),
+        }.items():
+            path = base / "bin" / name
+            path.write_text("#!/bin/sh\n" + body + "\n")
+            path.chmod(0o755)
+        env = dict(os.environ, PATH=str(base / "bin") + os.pathsep + os.environ["PATH"],
+                   CLEVER_JAVA=str(base / "bin/fake-java"))
+        state = base / "run/clever.pid"
+
+        def invoke(command, expected=0):
+            result = subprocess.run([launcher, command], env=env, capture_output=True, text=True, timeout=40)
+            self.assertEqual(expected, result.returncode, result.stderr)
+
+        invoke("start")
+        original = state.read_text()
+        try:
+            pid, stamp, marker = original.split()
+            self.assertRegex(marker, r"^[0-9a-f]{32}$")
+            invoke("status")
+            invoke("start")
+            self.assertEqual(original, state.read_text())
+            for invalid in (f"{pid} 0 {marker}", f"{pid} {stamp} {'0' * 32}", f"0 {stamp} {marker}"):
+                state.write_text(invalid + "\n")
+                invoke("stop", 3)
+                os.kill(int(pid), 0)
+            state.write_text(original)
+            # Copying the state to another installation must not authorize stop.
+            other = self.root / "other"
+            for directory in ("bin", "meta", "run"):
+                (other / directory).mkdir(parents=True)
+            (other / "meta/runtime").write_text("jvm\n")
+            (other / "run/clever.pid").write_text(original)
+            (other / "bin/clever").write_bytes(launcher.read_bytes())
+            (other / "bin/clever").chmod(0o755)
+            denied = subprocess.run([other / "bin/clever", "stop"], env=env, timeout=8, capture_output=True)
+            self.assertEqual(3, denied.returncode)
+            invoke("status")
+        finally:
+            state.write_text(original)
+            invoke("stop")
+        invoke("status", 3)
+
+    @unittest.skipIf(sys.platform == "darwin" or Path("/proc/self/stat").is_file(), "unsupported OS only")
     def test_background_start_without_proc_never_spawns_process(self):
         base = self.root / "unsupported background"
         for name in ("bin", "conf", "meta"):
@@ -1007,7 +1133,7 @@ class DualDistributionTest(unittest.TestCase):
         result = subprocess.run([str(launcher), "start"], capture_output=True,
                                 text=True, timeout=8)
         self.assertEqual(2, result.returncode, result.stderr)
-        self.assertIn("background lifecycle requires Linux /proc", result.stderr)
+        self.assertIn("background lifecycle requires Linux /proc or macOS", result.stderr)
         self.assertFalse(marker.exists())
         self.assertFalse((base / "run/clever.pid").exists())
 

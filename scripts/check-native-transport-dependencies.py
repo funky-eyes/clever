@@ -140,7 +140,9 @@ def check(pom_path: Path = POM, root_pom_path: Path = ROOT_POM,
     expect("linux-native-transports", ("name", "Linux"), {
         artifact: {"linux-x86_64", "linux-aarch_64"} for artifact in linux_artifacts
     })
-    expect("release", None, {artifact: {"linux-x86_64"} for artifact in linux_artifacts})
+    portable = {artifact: {"linux-x86_64", "linux-aarch_64"} for artifact in linux_artifacts}
+    portable["netty-codec-native-quic"].update({"osx-x86_64", "osx-aarch_64", "windows-x86_64"})
+    expect("release", None, portable)
     expect("macos-quic", ("family", "mac"), {
         "netty-codec-native-quic": {"osx-x86_64", "osx-aarch_64"},
     })

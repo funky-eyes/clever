@@ -24,10 +24,12 @@ Clever はモデル、MCP サービス、エージェントを接続するセル
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.4.0-jvm-linux-amd64.tar.gz` | 互換性のある Java 25 ランタイムが必要です（ビルド検証には GraalVM JDK 25 を使用）。JDK は同梱されません。 |
+| JVM | `clever-0.4.0-jvm.tar.gz` | 互換性のある Java 25 ランタイムが必要です（ビルド検証には GraalVM JDK 25 を使用）。JDK は同梱されません。 |
 | AOT | `clever-<version>-aot-linux-amd64.tar.gz` | Java を必要としない Linux amd64 向けネイティブ実行ファイルです。互換性のあるシステムライブラリと、独立した Native Image リリース検証が必要です。 |
 
-`main` のソースから作成する JVM パッケージは `clever-<version>-jvm-linux-amd64-worktree.tar.gz` です。`main` のパッケージングツールで作成する、バージョンを固定した Linux amd64 JVM 候補のファイル名は `clever-<version>-jvm-linux-amd64.tar.gz` です。[ソースからのパッケージ作成](../../../distribution/README.md#build-an-installation-archive-with-maven)
+`main` のソースから作成する JVM パッケージは `clever-<version>-jvm-worktree.tar.gz` です。`main` のパッケージングツールで作成する、バージョンを固定した JVM 候補のファイル名は `clever-<version>-jvm.tar.gz` です。[ソースからのパッケージ作成](../../../distribution/README.md#build-an-installation-archive-with-maven)
+
+RC1 の次の候補版から、Linux、macOS、Windows で同じ JVM アーカイブを使います。macOS では `shasum -a 256 -c jvm-checksums.sha256` で検証します。Windows は [PowerShell での導入手順](../../../distribution/README.md#windows) に従い、`.\bin\clever.cmd run` で起動します。両方のランチャーで `start`、`status`、`restart`、`stop` を使えます。
 
 JVM パッケージには PostgreSQL と開発用 H2 が含まれ、MySQL には別途入手した Connector/J を `libs/` に配置します。Native は PostgreSQL のみをサポートします。Connector/J のネイティブ実行ファイルへの再配布権が未確認であり、H2 も PostgreSQL 限定の配布対象外だからです。これは配布方針であり、GraalVM の制限ではありません。両インストーラーの PostgreSQL・セキュリティ既定値と設定ファイル／環境変数の優先順位は同じです。Native 実行ファイルを直接起動する場合は PostgreSQL を明示的に設定してください。
 
@@ -39,7 +41,7 @@ JVM パッケージには PostgreSQL と開発用 H2 が含まれ、MySQL には
 
 0.4.0 の公開後、[GitHub Releases](https://github.com/funky-eyes/clever/releases) の 0.4.0 から次の 4 ファイルを同じディレクトリに保存します。公開前の検証には、同一の検証済み 0.4.0 候補のファイルを使用します。
 
-- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-0.4.0-jvm.tar.gz`
 - `clever-core-0.4.0.jar`
 - `jvm-candidate.txt`
 - `jvm-checksums.sha256`
@@ -51,8 +53,8 @@ sha256sum -c jvm-checksums.sha256
 3 件のチェックサムが一致し、`jvm-candidate.txt` のバージョン、コミット、ソースツリーが正しいことを確認してから展開します。
 
 ```sh
-tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
-cd clever-0.4.0-jvm-linux-amd64
+tar -xzf clever-0.4.0-jvm.tar.gz
+cd clever-0.4.0-jvm
 ```
 
 ## 安全な設定
@@ -81,7 +83,7 @@ clever.bootstrap.admin.password=<generated-admin-password>
 
 ## Clever の起動と準備状態の確認
 
-`conf/clever.properties` の保存後、展開したインストールディレクトリで次のコマンドを実行し、Clever をフォアグラウンドで起動します。macOS でバックグラウンド運用が必要な場合はプロセス監視ツールを使います。
+`conf/clever.properties` の保存後、Linux または macOS の展開先で次のコマンドを実行して、フォアグラウンドで起動します。
 
 ```sh
 ./bin/clever run

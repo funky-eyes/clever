@@ -98,7 +98,7 @@ class ReleaseEvidenceTest(unittest.TestCase):
         # addition to raw candidate files, not only GitHub API asset digests.
         with tempfile.TemporaryDirectory() as temp:
             packaged = Path(temp)
-            names = (f"clever-{VERSION}-jvm-linux-amd64.tar.gz",
+            names = (f"clever-{VERSION}-jvm.tar.gz",
                      f"clever-{VERSION}-aot-linux-amd64.tar.gz")
             for name in names:
                 (packaged / name).write_bytes(("signed:" + name).encode())

@@ -38,7 +38,7 @@ Example for a JVM-only release candidate:
 ```sh
 python3 scripts/verify_release_legal.py --root . --release-grade \
   --expected-archive-count 1 \
-  --archive "candidate-files/clever-$VERSION-jvm-linux-amd64.tar.gz"
+  --archive "candidate-files/clever-$VERSION-jvm.tar.gz"
 ```
 
 The dual-runtime candidate uses `--expected-archive-count 2` with both

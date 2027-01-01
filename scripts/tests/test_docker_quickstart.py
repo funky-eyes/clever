@@ -186,9 +186,9 @@ esac
             log = folder / 'calls'
             env = dict(os.environ, PATH=tmp + os.pathsep + '/usr/bin:/bin', DOCKER_LOG=str(log))
             env.pop('DOCKER_HOST', None)
-            name = 'clever-0.4.0-jvm-linux-amd64'
+            name = 'clever-0.4.0-jvm'
             archive = folder / (name + '.tar.gz')
-            def fixture(version='0.4.0', runtime='jvm', platform='linux-amd64', source=''):
+            def fixture(version='0.4.0', runtime='jvm', platform='portable', source=''):
                 data = (f'version={version}\nruntime={runtime}\nplatform={platform}\n'
                         f'sha={"a"*40}\ntree={"b"*40}\n{source}').encode()
                 with tarfile.open(archive, 'w:gz') as bundle:
@@ -209,7 +209,7 @@ esac
                 self.assertNotIn('unexpected-download', result.stderr)
                 self.assertFalse(log.exists())
             for changes in [dict(version='0.4.0-SNAPSHOT'), dict(runtime='aot'),
-                            dict(platform='portable'), dict(source='source=worktree\n')]:
+                            dict(platform='linux-amd64'), dict(source='source=worktree\n')]:
                 with self.subTest(changes=changes):
                     result = launch('--candidate', archive, fixture(**changes))
                     self.assertNotEqual(result.returncode, 0)

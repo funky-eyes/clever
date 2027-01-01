@@ -24,10 +24,12 @@ The bootstrap password is used only when the administrator is first created. Edi
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.4.0-jvm-linux-amd64.tar.gz` | Requires a compatible Java 25 runtime (GraalVM JDK 25 is the tested build line); no JDK is bundled. |
+| JVM | `clever-0.4.0-jvm.tar.gz` | Requires a compatible Java 25 runtime (GraalVM JDK 25 is the tested build line); no JDK is bundled. |
 | AOT | `clever-<version>-aot-linux-amd64.tar.gz` | Runs as a Linux amd64 native executable without Java. It still requires compatible system libraries and must pass a separate Native Image release gate. |
 
-Source builds from `main` produce `clever-<version>-jvm-linux-amd64-worktree.tar.gz`. Frozen Linux amd64 JVM candidates built with the `main` packager use `clever-<version>-jvm-linux-amd64.tar.gz`. [Source packaging](../../../distribution/README.md#build-an-installation-archive-with-maven)
+Source builds from `main` produce `clever-<version>-jvm-worktree.tar.gz`. Frozen JVM candidates built with the `main` packager use `clever-<version>-jvm.tar.gz`. [Source packaging](../../../distribution/README.md#build-an-installation-archive-with-maven)
+
+For the next candidate after RC1, use the same JVM archive on Linux, macOS and Windows. On macOS use `shasum -a 256 -c jvm-checksums.sha256`. On Windows, follow the [PowerShell installation steps](../../../distribution/README.md#windows) and use `.\bin\clever.cmd run`. Both launchers also accept `start`, `status`, `restart` and `stop`.
 
 The JVM package includes PostgreSQL and development H2; MySQL requires an independently obtained Connector/J in `libs/`. Native supports PostgreSQL only: Connector/J is excluded because its separate redistribution terms are not established for the native executable, and H2 is excluded by the PostgreSQL-only distribution scope. This is a distribution choice, not a GraalVM limitation. Both installed launchers share PostgreSQL and core-only security defaults, properties and environment precedence; configure PostgreSQL explicitly when running the bare Native executable.
 
@@ -39,7 +41,7 @@ The JVM package includes PostgreSQL and development H2; MySQL requires an indepe
 
 Once 0.4.0 is published on [GitHub Releases](https://github.com/funky-eyes/clever/releases), download these four files from the same release into one directory. For a preview, use all four files from one verified 0.4.0 candidate.
 
-- `clever-0.4.0-jvm-linux-amd64.tar.gz`
+- `clever-0.4.0-jvm.tar.gz`
 - `clever-core-0.4.0.jar`
 - `jvm-candidate.txt`
 - `jvm-checksums.sha256`
@@ -51,8 +53,8 @@ sha256sum -c jvm-checksums.sha256
 Check that all three digests pass and that `jvm-candidate.txt` identifies the expected version, commit and tree before extracting.
 
 ```sh
-tar -xzf clever-0.4.0-jvm-linux-amd64.tar.gz
-cd clever-0.4.0-jvm-linux-amd64
+tar -xzf clever-0.4.0-jvm.tar.gz
+cd clever-0.4.0-jvm
 ```
 
 ## Configure securely
@@ -81,7 +83,7 @@ PostgreSQL is the installer default. For actual deployment configure `clever.db.
 
 ## Start Clever and check readiness
 
-After saving `conf/clever.properties`, run the following from the extracted installation directory. This starts Clever in the foreground. On macOS, use a process supervisor if you need background operation.
+On Linux and macOS, run these commands from the extracted directory after saving `conf/clever.properties`.
 
 ```sh
 ./bin/clever run
