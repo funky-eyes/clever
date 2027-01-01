@@ -59,7 +59,7 @@ function Get-JavaOptions($java) {
         'false' { '-XX:-UseCompactObjectHeaders' }
         'true'  { '-XX:+UseCompactObjectHeaders' }
         default {
-            if ($env:CLEVER_JVM_COMPACT_OBJECT_HEADERS) { throw 'Invalid CLEVER_JVM_COMPACT_OBJECT_HEADERS' }
+            if ($env:CLEVER_JVM_COMPACT_OBJECT_HEADERS) { throw 'CLEVER_JVM_COMPACT_OBJECT_HEADERS must be true or false' }
             '-XX:+UseCompactObjectHeaders'
         }
     }
@@ -94,28 +94,35 @@ function Get-ClassPath {
     else { '-jar'; $jar }
 }
 
+# Take the same Get-Process snapshot at startup and on later invocations.
+# Pin the handle before reading the command and retain it through termination.
+function Get-LaunchProcess([int]$number, [string]$marker, [string]$stamp) {
+    $child = Get-Process -Id $number -ErrorAction SilentlyContinue
+    if (!$child) { return }
+    $null = $child.Handle
+    if ($child.HasExited) { return }
+    if ($stamp -and $child.StartTime.ToUniversalTime().Ticks.ToString() -cne $stamp) { return }
+    $info = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$number"
+    if ($child.HasExited) { return }
+    if (!$info.CommandLine) { throw 'Windows did not provide the process command line' }
+    $command = $info.CommandLine.TrimEnd()
+    $prefix = " -Dclever.launch=$marker "
+    if ($command.EndsWith($prefix + '-jar "' + $jar + '"', [StringComparison]::OrdinalIgnoreCase) -or
+        ($command.Contains($prefix + '-cp "' + $jar + ';') -and
+         $command.EndsWith('" icu.funkye.clever.CleverApplication'))) {
+        return $child
+    }
+}
+
 function Get-CleverProcess {
     if (![IO.File]::Exists($pidFile)) { return }
     Assert-File $pidFile
     $record = [IO.File]::ReadAllText($pidFile).Trim()
-    if ($record -cnotmatch '^([1-9][0-9]{0,9}) ([0-9]+) ([a-f0-9]{32})$') { return }
-    $number = [long]$Matches[1]
-    $stamp = $Matches[2]
-    $marker = $Matches[3]
+    $fields = [regex]::Match($record, '^([1-9][0-9]{0,9}) ([0-9]+) ([a-f0-9]{32})$')
+    if (!$fields.Success) { return }
+    $number = [long]$fields.Groups[1].Value
     if ($number -le 1 -or $number -gt [int]::MaxValue) { return }
-    $child = Get-Process -Id $number -ErrorAction SilentlyContinue
-    if (!$child) { return }
-    # Open a handle before querying CIM. Keep that same handle for termination.
-    $null = $child.Handle
-    if ($child.HasExited -or $child.StartTime.ToUniversalTime().Ticks.ToString() -cne $stamp) { return }
-    $command = (Get-CimInstance Win32_Process -Filter "ProcessId=$number" -Property CommandLine).CommandLine
-    $prefix = '"-Dclever.launch=' + $marker + '" '
-    if ($command -and !$child.HasExited -and
-        ($command.EndsWith($prefix + '"-jar" "' + $jar + '"', [StringComparison]::OrdinalIgnoreCase) -or
-         ($command.Contains($prefix + '"-cp" "' + $jar + ';') -and
-          $command.EndsWith('" "icu.funkye.clever.CleverApplication"')))) {
-        return $child
-    }
+    Get-LaunchProcess -number $number -marker ($fields.Groups[3].Value) -stamp ($fields.Groups[2].Value)
 }
 
 function Start-Clever {
@@ -145,16 +152,20 @@ function Start-Clever {
         exit $LASTEXITCODE
     }
     $marker = [guid]::NewGuid().ToString('N')
-    # Start-Process joins ArgumentList. Quote every validated JVM argument so
-    # installation and JDBC paths containing spaces stay single arguments.
-    $line = ($options + "-Dclever.launch=$marker" + $target | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    # Only the JAR or classpath contains spaces. Keep the fixed switches literal
+    # and give both output streams their own files so the caller can exit.
+    $line = ($options -join ' ') + " -Dclever.launch=$marker " + $target[0] + ' "' + $target[1] + '"'
+    if ($target[0] -eq '-cp') { $line += ' icu.funkye.clever.CleverApplication' }
     $child = Start-Process -FilePath $java -ArgumentList $line -WorkingDirectory $root -WindowStyle Hidden `
+        -RedirectStandardOutput (Join-Path $logs 'clever-stdout.log') `
         -RedirectStandardError (Join-Path $logs 'clever.log') -PassThru
     try {
         if ($child.WaitForExit(1000)) { throw 'Clever exited during startup. See logs\clever.log' }
-        $stamp = $child.StartTime.ToUniversalTime().Ticks
+        $launched = Get-LaunchProcess -number $child.Id -marker $marker
+        if (!$launched -or $child.HasExited) { throw 'Cannot confirm JVM command and launch identifier' }
+        $stamp = $launched.StartTime.ToUniversalTime().Ticks
         [IO.File]::WriteAllText($pidFile, "$($child.Id) $stamp $marker")
-        if (!(Get-CleverProcess)) { throw 'Cannot confirm Clever process identity' }
+        if (!(Get-CleverProcess)) { throw 'Cannot confirm JVM creation time from PID file' }
         Write-Host "Clever started (pid $($child.Id))"
     } catch {
         if (!$child.HasExited) { $child.Kill() }

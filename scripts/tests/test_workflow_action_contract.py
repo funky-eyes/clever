@@ -159,7 +159,8 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
             with self.subTest(workflow=path.name):
                 content = path.read_text()
                 checkouts = content.split(f"uses: actions/checkout@{CHECKOUT}")[1:]
-                expected = 2 if path.name in ("graalvm-jvm.yml", "storage-matrix.yml", "jvm-release-candidate.yml", "release-candidate.yml") else 1
+                expected = {"graalvm-jvm.yml": 3, "storage-matrix.yml": 2,
+                            "jvm-release-candidate.yml": 2, "release-candidate.yml": 2}.get(path.name, 1)
                 self.assertEqual(expected, len(checkouts))
                 for checkout in checkouts:
                     options = checkout.split("\n      - name:", 1)[0]
@@ -181,7 +182,14 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
                 routine = name == "graalvm-jvm.yml"
                 expected_jobs = {"spotless", *gated_jobs}
                 if routine:
-                    expected_jobs.add("changes")
+                    expected_jobs.update({"changes", "windows-probe"})
+                    probe = jobs.get("windows-probe", "")
+                    self.assertIn("    needs: [changes, spotless]", probe)
+                    self.assertIn("needs.changes.outputs.installer == 'true'", probe)
+                    self.assertIn("inputs.suite != 'storage'", probe)
+                    self.assertIn("runs-on: windows-2025", probe)
+                    self.assertIn("scripts/tests/check_compact_object_headers.py", probe)
+                    self.assertNotIn("continue-on-error", probe)
                 if routine or name.endswith("release-candidate.yml"):
                     expected_jobs.add("portable")
                     portable = jobs.get("portable", "")

@@ -11,20 +11,23 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def main():
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(prefix="Clever probe ") as tmp:
         root = Path(tmp)
-        for name in ("bin", "meta", "conf", "lib"):
+        for name in ("bin", "meta", "conf", "lib", "libs"):
             (root / name).mkdir()
-        launcher = root / "bin/clever"
-        shutil.copy2(ROOT / "distribution/bin/clever", launcher)
+        windows = os.name == "nt"
+        launcher = root / "bin" / ("clever.cmd" if windows else "clever")
+        for script in (("clever.cmd", "clever.ps1") if windows else ("clever",)):
+            shutil.copy2(ROOT / "distribution/bin" / script, root / "bin" / script)
         (root / "meta/runtime").write_text("jvm\n")
-        source = root / "Probe.java"
+        source = root / "CleverApplication.java"
         source.write_text("""
+package icu.funkye.clever;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import com.sun.management.HotSpotDiagnosticMXBean;
-public class Probe {
+public class CleverApplication {
     public static void main(String[] args) throws Exception {
         var bean = ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class);
         String value = bean.getVMOption("UseCompactObjectHeaders").getValue();
@@ -37,9 +40,10 @@ public class Probe {
     }
 }
 """)
-        subprocess.run(["javac", str(source)], check=True)
+        subprocess.run(["javac", "-d", str(root), str(source)], check=True)
         subprocess.run(["jar", "--create", "--file", str(root / "lib/clever-core.jar"),
-                        "--main-class", "Probe", "-C", str(root), "Probe.class"], check=True)
+                        "--main-class", "icu.funkye.clever.CleverApplication",
+                        "-C", str(root), "icu/funkye/clever/CleverApplication.class"], check=True)
         env = dict(os.environ)
         for key in list(env):
             if key.startswith("CLEVER_") or key in ("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"):
@@ -60,13 +64,15 @@ public class Probe {
                                 env=dict(env, CLEVER_JVM_COMPACT_OBJECT_HEADERS="invalid"),
                                 capture_output=True, text=True, timeout=30)
         assert result.returncode == 2 and "must be true or false" in result.stderr, result
-        if sys.platform.startswith("linux"):
+        if windows or sys.platform.startswith("linux"):
             probe_output = root / "background-probe"
             background_env = dict(env, CLEVER_TEST_PROBE_OUTPUT=str(probe_output))
 
             def lifecycle(command, settings):
-                return subprocess.run([str(launcher), command], env=settings,
-                                      capture_output=True, text=True, timeout=40, check=True)
+                proc = subprocess.run([str(launcher), command], env=settings,
+                                      capture_output=True, text=True, timeout=40)
+                assert proc.returncode == 0, (command, proc.stdout, proc.stderr)
+                return proc
 
             def assert_probe(expected):
                 pid = (root / "run/clever.pid").read_text().split()[0]
@@ -83,6 +89,24 @@ public class Probe {
             try:
                 lifecycle("start", background_env)
                 first_pid = assert_probe("true")
+                if windows:
+                    # Keep the PID live while testing both other identity fields independently.
+                    state = root / "run/clever.pid"
+                    original = state.read_bytes()
+                    pid, stamp, marker = original.decode().split()
+                    changed = ("0" if marker[0] != "0" else "1") + marker[1:]
+                    for invalid in (f"{pid} 0 {marker}", f"{pid} {stamp} {changed}"):
+                        try:
+                            state.write_text(invalid)
+                            rejected = subprocess.run([str(launcher), "stop"], env=background_env,
+                                                      capture_output=True, text=True, timeout=15)
+                            assert rejected.returncode == 3, rejected
+                        finally:
+                            state.write_bytes(original)
+                        lifecycle("status", background_env)
+                    # Exercise the external driver classpath with spaces on restart.
+                    subprocess.run(["jar", "--create", "--file", str(root / "libs/extra driver.jar"),
+                                    "-C", str(root), "meta/runtime"], check=True)
                 disabled_env = dict(background_env, CLEVER_JVM_COMPACT_OBJECT_HEADERS="false")
                 lifecycle("restart", disabled_env)
                 assert assert_probe("false") != first_pid
@@ -90,10 +114,12 @@ public class Probe {
                 stopped = subprocess.run([str(launcher), "status"], env=disabled_env,
                                          capture_output=True, text=True, timeout=10)
                 assert stopped.returncode == 3, stopped
-                print("Linux background start, restart, status and stop passed")
+                print(f"{sys.platform} background start, restart, status and stop passed")
             finally:
                 subprocess.run([str(launcher), "stop"], env=background_env,
                                capture_output=True, text=True, timeout=40)
+        if windows:
+            return  # The POSIX AOT launcher is checked on Linux.
         (root / "meta/runtime").write_text("aot\n")
         native = root / "bin/clever-server"
         native.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')

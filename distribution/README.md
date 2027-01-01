@@ -102,7 +102,9 @@ Invoke-RestMethod http://127.0.0.1:6011/health
 .\bin\clever.cmd stop
 ```
 
-Use your configured HTTPS URL when TLS is enabled. The Windows launcher checks the recorded creation time, launch identifier and installation path against the process before stopping it. Windows background stop terminates the verified process and can skip JVM shutdown hooks. Drain traffic and pending writes first. For interactive graceful shutdown use `run` and Ctrl+C.
+Use your configured HTTPS URL when TLS is enabled. Background JVM output goes to `logs\clever-stdout.log` and errors to `logs\clever.log`. Application logs use `CLEVER_LOG_HOME`, which defaults to `$HOME\logs\clever`.
+
+The Windows launcher checks the recorded creation time, launch identifier and installation path against the process before stopping it. Windows background stop terminates the verified process and can skip JVM shutdown hooks. Drain traffic and pending writes first. For interactive graceful shutdown use `run` and Ctrl+C.
 
 The JVM archive checks for Linux and macOS QUIC libraries on x86-64 and ARM64 and Windows QUIC on x86-64. This inventory does not establish HTTP/3 availability on a given host. Windows ARM64 has no bundled QUIC library. The optional POSIX-only usage journal requires a compatible filesystem.
 

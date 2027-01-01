@@ -55,7 +55,7 @@ jobs:
           test_installer=true
           if [[ -n "$BASE" ]] && git diff --quiet "$BASE" "$HEAD" -- \
             distribution/ pom.xml core/pom.xml dependencies/pom.xml \
-            .github/workflows/ scripts/tests/check_portable_jvm.py; then
+            .github/workflows/ scripts/tests/check_portable_jvm.py scripts/tests/check_compact_object_headers.py; then
             test_installer=false
           fi
           echo "test=$test_installer" >> "$GITHUB_OUTPUT"
@@ -71,6 +71,31 @@ jobs:
     needs: [changes, spotless]
     if: needs.changes.outputs.docs_only != 'true' && inputs.suite != 'jvm'
     uses: ./.github/workflows/storage-matrix.yml
+
+  windows-probe:
+    name: Windows JVM options and process identity
+    needs: [changes, spotless]
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.installer == 'true' && inputs.suite != 'storage'
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - name: Check out the launcher and JVM probe
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            distribution/bin
+            scripts/tests/check_compact_object_headers.py
+          sparse-checkout-cone-mode: false
+      - name: Set up GraalVM 25.4
+        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+        with:
+          version: '25.4'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Exercise JVM options, process identity and external classpath
+        shell: bash
+        run: python3 scripts/tests/check_compact_object_headers.py
 
   jvm:
     outputs:
